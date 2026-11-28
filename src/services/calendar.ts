@@ -31,7 +31,7 @@ export const tools: ToolDef[] = [
   {
     name: 'lsp_calendar_list_events',
     description:
-      "List calendar events in a date range, optionally for one calendar or one subject (e.g. a child). Use for 'what's on the calendar', 'what does Ari have this week', 'show events Tuesday'.",
+      "List calendar events in a date range, optionally for one calendar or one subject (e.g. a child). Use for 'what's on the calendar', 'what do the kids have this week', 'show events Tuesday'.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -67,7 +67,7 @@ export const tools: ToolDef[] = [
   {
     name: 'lsp_calendar_create_subject',
     description:
-      "Create a subject the schedule is ABOUT — a child, pet, or elder (e.g. a child's first name). Required before custody + coverage-gap detection can run. Use for 'add Ari', 'track my son', 'set up the kids'.",
+      "Create a subject the schedule is ABOUT — a child, pet, or elder (e.g. a child's first name). Required before custody + coverage-gap detection can run. Use for 'add my daughter', 'track my son', 'set up the kids'.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -82,7 +82,7 @@ export const tools: ToolDef[] = [
   {
     name: 'lsp_calendar_share_calendar',
     description:
-      "Share a calendar with another person's Google account so it appears in their Google Calendar (e.g. share a family calendar with the other parent's Google account). Use for 'share with Sherry', 'give my wife access'.",
+      "Share a calendar with another person's Google account so it appears in their Google Calendar (e.g. share a family calendar with the other parent's Google account). Use for 'share with the other parent', 'give my partner access'.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -138,7 +138,7 @@ export const tools: ToolDef[] = [
   {
     name: 'lsp_calendar_get_coverage',
     description:
-      "List open coverage gaps — days/blocks where a subject (e.g. a child) needs supervision but no one is assigned (the dropped-ball alerts). Use for 'are there any coverage gaps', 'who has Ari Friday', 'is anyone watching the kids next week'.",
+      "List open coverage gaps — days/blocks where a subject (e.g. a child) needs supervision but no one is assigned (the dropped-ball alerts). Use for 'are there any coverage gaps', 'who has the kids Friday', 'is anyone watching the kids next week'.",
     inputSchema: {
       type: 'object',
       properties: {

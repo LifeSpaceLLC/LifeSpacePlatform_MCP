@@ -8,7 +8,7 @@ export const tools: ToolDef[] = [
   {
     name: 'lsp_assistant_vertical',
     description:
-      "Resolve this tenant's assistant vertical from tenant.type — returns the voice (family / personal / work / neutral), the lexicon to use, which UserGuide is the charter, and available Packs. Call at startup so you speak the right language ('Ari's coverage' vs 'the team's deliverables').",
+      "Resolve this tenant's assistant vertical from tenant.type — returns the voice (family / personal / work / neutral), the lexicon to use, which UserGuide is the charter, and available Packs. Call at startup so you speak the right language ('the kids' coverage' vs 'the team's deliverables').",
     inputSchema: { type: 'object', properties: {} },
   },
   {
@@ -35,7 +35,7 @@ export const tools: ToolDef[] = [
   {
     name: 'lsp_assistant_track_commitment',
     description:
-      "Log a commitment / open loop the assistant should chase (a thing owed or owed-to, optionally with a due date). Use when extracting a to-do from an email/text/meeting — 'sign Ari's permission slip by Thursday', 'follow up with the vendor'.",
+      "Log a commitment / open loop the assistant should chase (a thing owed or owed-to, optionally with a due date). Use when extracting a to-do from an email/text/meeting — 'sign the permission slip by Thursday', 'follow up with the vendor'.",
     inputSchema: {
       type: 'object',
       properties: {
