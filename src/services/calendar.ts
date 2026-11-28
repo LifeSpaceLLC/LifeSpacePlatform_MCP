@@ -67,7 +67,7 @@ export const tools: ToolDef[] = [
   {
     name: 'lsp_calendar_create_subject',
     description:
-      "Create a subject the schedule is ABOUT — a child, pet, or elder (e.g. Ari, Miro). Required before custody + coverage-gap detection can run. Use for 'add Ari', 'track my son', 'set up the kids'.",
+      "Create a subject the schedule is ABOUT — a child, pet, or elder (e.g. a child's first name). Required before custody + coverage-gap detection can run. Use for 'add Ari', 'track my son', 'set up the kids'.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -82,7 +82,7 @@ export const tools: ToolDef[] = [
   {
     name: 'lsp_calendar_share_calendar',
     description:
-      "Share a calendar with another person's Google account so it appears in their Google Calendar (e.g. share 'Ari's World - Shared' with a co-parent). Use for 'share with Sherry', 'give my wife access'.",
+      "Share a calendar with another person's Google account so it appears in their Google Calendar (e.g. share a family calendar with the other parent's Google account). Use for 'share with Sherry', 'give my wife access'.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -121,12 +121,12 @@ export const tools: ToolDef[] = [
   {
     name: 'lsp_calendar_set_custody',
     description:
-      "Set who is responsible for a subject, when. 'recurring' rows are the standing pattern (e.g. Greg covers Mon-Thu); 'override' rows are one-off changes for a date range. Powers coverage-gap detection. Use for 'I have Ari Mon-Wed', 'Sherry has him this weekend'.",
+      "Set who is responsible for a subject, when. 'recurring' rows are the standing pattern (e.g. one parent covers Mon-Thu); 'override' rows are one-off changes for a date range. Powers coverage-gap detection. Use for 'I have the kids Mon-Wed', 'their other parent has them this weekend'.",
     inputSchema: {
       type: 'object',
       properties: {
         subject_id: { type: 'string' },
-        responsible_name: { type: 'string', description: 'Who is responsible (e.g. "Greg").' },
+        responsible_name: { type: 'string', description: 'Who is responsible (e.g. "Parent A").' },
         kind: { type: 'string', enum: ['recurring', 'override'], description: "Default 'recurring'." },
         pattern: { type: 'object', description: 'For recurring: { days: ["mon","tue","wed"] }.', additionalProperties: true },
         starts_at: { type: 'string', description: 'For override: ISO start of the covered window.' },

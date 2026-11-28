@@ -175,6 +175,20 @@ function markAlerted(configPath: string | null): void {
   } catch { /* alerting is best-effort; never break the server over it */ }
 }
 
+/** -- ClaudeCode 2026-11-28 (G2 review): a skipped alert is counted in the same ~/.lsp cooldown file
+ *  ("skipped:<key>" = count, "skipped_last:<key>" = when), so skips can be audited. Best effort. */
+export function noteSkippedAlert(configPath: string | null): void {
+  try {
+    const dir = dirname(alertStatePath());
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const state = readAlertState();
+    const k = alertKey(configPath);
+    state[`skipped:${k}`] = String((Number(state[`skipped:${k}`]) || 0) + 1);
+    state[`skipped_last:${k}`] = new Date().toISOString();
+    writeFileSync(alertStatePath(), JSON.stringify(state), { mode: 0o600 });
+  } catch { /* best effort */ }
+}
+
 // ─── The alert email (best effort, never throws) ───────────────────────────────
 
 // -- ClaudeCode 2026-11-28 (security G2): there is no built-in recipient any more. The alert used to
@@ -188,7 +202,9 @@ export function renewalAlertRecipient(envValue: string | undefined, tokenEmail: 
   const configured = typeof envValue === 'string' ? envValue.trim() : '';
   if (configured) return configured;
   const own = typeof tokenEmail === 'string' ? tokenEmail.trim() : '';
-  if (!EMAIL_RE.test(own) || own.toLowerCase().endsWith('@agents.internal')) return null;
+  // -- ClaudeCode 2026-11-28 (G2 review): any address ending in .internal is a machine, not a person
+  // (Trust mints <name>@service.internal, mint-<id>@service.internal, and agents use @agents.internal).
+  if (!EMAIL_RE.test(own) || /\.internal$/i.test(own)) return null;
   return own;
 }
 
@@ -199,7 +215,11 @@ async function sendFailureAlert(token: string, configPath: string | null, expire
   const modules: string[] | undefined = claims?.modules;
   if (claims?.role === 'user' && !(Array.isArray(modules) && modules.includes('dispatch'))) return;
   const to = renewalAlertRecipient(process.env.LSP_RENEWAL_ALERT_EMAIL, claims?.email); // -- ClaudeCode 2026-11-28 (G2)
-  if (!to) { log('renewal-failure alert skipped: no LSP_RENEWAL_ALERT_EMAIL and no person email on the token.'); return; }
+  if (!to) {
+    log('renewal-failure alert skipped: no LSP_RENEWAL_ALERT_EMAIL and no person email on the token.');
+    noteSkippedAlert(configPath); // -- ClaudeCode 2026-11-28 (G2 review): auditable count in the cooldown file
+    return;
+  }
   const folder = configPath ? dirname(configPath) : process.cwd();
   try {
     const { call } = await import('./client.js');
