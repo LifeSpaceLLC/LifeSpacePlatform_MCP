@@ -63,7 +63,12 @@ const resourceServerUrl = new URL('/mcp', CONNECT_BASE_URL);
 
 const provider = new ConnectOAuthProvider();
 const app = express();
-app.set('trust proxy', true); // Railway terminates TLS in front of us
+// -- ClaudeCode 2026-11-28 (security J2): one hop, not `true`. With `true`, req.ip was the LEFT-most
+// X-Forwarded-For entry, which the caller writes — and the MCP SDK's sign-in rate limits
+// (express-rate-limit on /authorize, /token, /register, /revoke) key on req.ip, so rotating that entry
+// gave a fresh limit each time. With 1, req.ip is the entry Railway's edge supplies (right-most, or
+// the only one if it overwrites). req.protocol still comes from that same hop (Railway terminates TLS).
+app.set('trust proxy', 1);
 // -- ClaudeCode 2026-11-28 (D3): sign-in and per-registration pages are never cached.
 app.use(noStorePages);
 
