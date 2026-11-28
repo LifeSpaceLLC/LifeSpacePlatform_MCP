@@ -524,7 +524,9 @@ export class ConnectOAuthProvider implements OAuthServerProvider {
       res.status(403).type('html').send(renderSeatRefused({
         email: identity.email,
         tenantName: name,
-        intendedEmail: reg.intendedEmail,
+        // -- ClaudeCode 2026-11-28 (security, order D3): whoever reaches this page signed in with
+        // an account that has NO seat here; it must not learn which account does.
+        intendedEmail: null,
         retryUrl: authorizeUrlFor(reg.registrationId),
       }));
       return;

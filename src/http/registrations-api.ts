@@ -111,7 +111,16 @@ function shape(r: Awaited<ReturnType<typeof listRegistrations>>[number]) {
   };
 }
 
-export function mountRegistrationsApi(app: Express): void {
+/** -- ClaudeCode 2026-11-28 (D3): the database read is passed in so the route itself (headers
+ *  included) can be tested without a database. Production passes nothing. */
+export interface RegistrationsApiDeps {
+  registrationSummary: typeof registrationSummary;
+  scopeOf: (caller: Caller) => Promise<string[]>;
+}
+
+export function mountRegistrationsApi(app: Express, deps: Partial<RegistrationsApiDeps> = {}): void {
+  const summaryOf = deps.registrationSummary ?? registrationSummary;
+  const scopeOf = deps.scopeOf ?? callerScope;
   const json = express.json();
 
   // PUBLIC, but minimal. -- ClaudeCode 2026-11-28 (security, order B2): anyone gets the
@@ -125,9 +134,9 @@ export function mountRegistrationsApi(app: Express): void {
       return;
     }
     try {
-      const full = await registrationSummary(id);
+      const full = await summaryOf(id);
       res.set('Cache-Control', 'no-store').set('Vary', 'Authorization');
-      res.json(await summaryForRequest(req, full));
+      res.json(await summaryForRequest(req, full, scopeOf));
     } catch {
       res.status(500).json({ error: 'Could not read the registration' });
     }
