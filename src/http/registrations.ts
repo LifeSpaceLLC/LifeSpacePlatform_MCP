@@ -156,7 +156,7 @@ export function statusOf(reg: Registration | undefined): RegistrationStatus {
  *  grant. Administrative detail for the JSON summary; no page renders it.
  *
  *  ClaudeCode 2026-08-21 — this used to filter on CONNECT_TRUST_APP_ID, which made
- *  it a THIRD answer to the seat question and, on Coach Simple, a wrong one: the
+ *  it a THIRD answer to the seat question and, on one customer tenant, a wrong one: the
  *  Connect app holds one row there while the grants people actually use arrive
  *  through the Platform app. Synthetic agent principals stay excluded — they never
  *  sign in through a browser. Deduped by address, highest privilege wins. */

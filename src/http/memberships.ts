@@ -7,12 +7,12 @@
 // the one role row Trust's SSO exchange picked. That is fine for the common case
 // and wrong for anyone who holds more than one role row on the app:
 //
-//   jon@coachsimple.net holds TWO rows on the Connect app —
-//     user @ Coach Simple        (01ecd85f…, 12 modules)
-//     user @ Curriculum Rebuild  (4162bcb9…, 12 modules, a CHILD of Coach Simple)
+//   a person can hold TWO rows on the Connect app — e.g.
+//     user @ <customer tenant>   (12 modules)
+//     user @ <a child tenant>    (12 modules, a CHILD of the first)
 //
 // Trust's SSO resolveRole returns exactly one of them (auth.ts orders by role
-// rank then row id, so the Curriculum Rebuild row wins), and Connect then
+// rank then row id, so the child tenant's row wins), and Connect then
 // (a) skipped the picker entirely because the winning row was role=user, and
 // (b) had no way to reach the other membership even if it had rendered one — the
 // picker's list was `getSubtreeTree(homeTenant)`, and a role=user subtree is just

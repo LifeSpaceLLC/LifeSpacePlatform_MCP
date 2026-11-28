@@ -378,8 +378,8 @@ export class ConnectOAuthProvider implements OAuthServerProvider {
     // ClaudeCode 2026-08-13 02:14 PM PDT — the gate is now MEMBERSHIP COUNT, not
     // role. It used to be `if (!isAdmin) → skip the picker`, on the assumption
     // that a role=user has exactly one tenant. That assumption is false: an
-    // identity can hold several role rows on the app (jon@coachsimple.net holds
-    // user@Coach Simple AND user@Curriculum Rebuild), and the old gate handed
+    // identity can hold several role rows on the app (one person held
+    // user@<a customer tenant> AND user@<its child tenant>), and the old gate handed
     // those people whichever row Trust's SSO exchange happened to return — no
     // page, no choice, no way to tell it had happened. Now the choice list is the
     // union of every membership (plus descendants of the admin ones), and ANY
@@ -741,8 +741,8 @@ export class ConnectOAuthProvider implements OAuthServerProvider {
 // (Trust mint.ts resolveRole — `const [exact] = await db.select()…` with no
 // ORDER BY / LIMIT, unlike auth.ts which orders by role rank then row id). For an
 // identity holding SEVERAL rows on the app, which row that returns is Postgres
-// heap order — it is why jon@coachsimple.net minted Coach Simple at 20:45 and
-// Curriculum Rebuild at 20:50 from identical sign-ins. When the row it picks is
+// heap order — it is why one person minted the parent tenant at 20:45 and
+// the child tenant at 20:50 from identical sign-ins. When the row it picks is
 // not the tenant the person chose, mint takes its cross-tenant branch and refuses
 // a role=user with "Only admins may scope a connection to another tenant". Until
 // Trust's resolveRole is chosen-tenant-aware, that refusal is reported honestly

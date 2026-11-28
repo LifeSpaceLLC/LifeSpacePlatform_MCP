@@ -177,13 +177,29 @@ function markAlerted(configPath: string | null): void {
 
 // ─── The alert email (best effort, never throws) ───────────────────────────────
 
+// -- ClaudeCode 2026-11-28 (security G2): there is no built-in recipient any more. The alert used to
+// go to a hard-coded personal address at another business when LSP_RENEWAL_ALERT_EMAIL was unset,
+// carrying the user's folder path, config path, tenant id and signed-in email. Now:
+//   LSP_RENEWAL_ALERT_EMAIL set      → that address;
+//   unset, token names a person      → the token's own email (the person whose folder it is);
+//   unset, no usable email (missing, malformed, or a machine identity @agents.internal) → no alert.
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+export function renewalAlertRecipient(envValue: string | undefined, tokenEmail: unknown): string | null {
+  const configured = typeof envValue === 'string' ? envValue.trim() : '';
+  if (configured) return configured;
+  const own = typeof tokenEmail === 'string' ? tokenEmail.trim() : '';
+  if (!EMAIL_RE.test(own) || own.toLowerCase().endsWith('@agents.internal')) return null;
+  return own;
+}
+
 async function sendFailureAlert(token: string, configPath: string | null, expiresAt: Date): Promise<void> {
   if (!shouldAlert(configPath)) return;
   const claims = decodeClaims(token);
   // Dispatch has to actually be granted to this identity, or the call just 403s.
   const modules: string[] | undefined = claims?.modules;
   if (claims?.role === 'user' && !(Array.isArray(modules) && modules.includes('dispatch'))) return;
-  const to = process.env.LSP_RENEWAL_ALERT_EMAIL ?? 'gausley@coachsimple.net';
+  const to = renewalAlertRecipient(process.env.LSP_RENEWAL_ALERT_EMAIL, claims?.email); // -- ClaudeCode 2026-11-28 (G2)
+  if (!to) { log('renewal-failure alert skipped: no LSP_RENEWAL_ALERT_EMAIL and no person email on the token.'); return; }
   const folder = configPath ? dirname(configPath) : process.cwd();
   try {
     const { call } = await import('./client.js');

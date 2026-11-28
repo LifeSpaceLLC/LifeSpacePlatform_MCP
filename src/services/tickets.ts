@@ -89,7 +89,7 @@ export const tools: ToolDef[] = [
         customer_label: {
           type: 'string',
           description:
-            "Free-text 'who is this for' label — the customer/account/system this ticket belongs to (e.g. 'Realcomm', 'CS-Designer', 'Internal'). Shows as a chip in the queue. Omit for internal/unlabeled tickets.",
+            "Free-text 'who is this for' label — the customer/account/system this ticket belongs to (e.g. 'Acme Co', 'Support', 'Internal'). Shows as a chip in the queue. Omit for internal/unlabeled tickets.",
         },
         links: {
           type: 'array',

@@ -71,7 +71,7 @@ Both write to `.mcp.json` in the current project directory. Restart Claude Code.
 
 ### Why project scope?
 
-Each client (Coach Simple, HarvestLoop, etc.) has its own tenant and its own JWT. If MCP were user-scoped (`~/.claude/settings.json`), every new session would overwrite the previous client's JWT. Project scope isolates each client's MCP config in its own `_git/` folder.
+Each client has its own tenant and its own JWT. If MCP were user-scoped (`~/.claude/settings.json`), every new session would overwrite the previous client's JWT. Project scope isolates each client's MCP config in its own `_git/` folder.
 
 ## Self-renewing folder token
 
