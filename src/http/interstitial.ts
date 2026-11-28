@@ -263,5 +263,5 @@ export function renderSeatRefused(o: {
     <p class="line">That's not the right account.</p>
     <p class="line">${use}</p>
     ${o.retryUrl ? `<a class="btn" href="${esc(o.retryUrl)}">Try again</a>` : ''}
-    ${o.email ? `<p class="match">You signed in as ${esc(o.email)}</p>` : ''}`); // -- ClaudeCode 2026-11-28 (security H2): the visitor's OWN address only
+    ${o.email ? `<p class="signedin">You signed in as ${esc(o.email)}</p>` : ''}`); // -- ClaudeCode 2026-11-28 (security H2): the visitor's OWN address only
 }

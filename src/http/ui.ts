@@ -45,6 +45,7 @@ label{display:flex;align-items:center;gap:8px;font-size:14px;color:#333;margin:4
 .danger .note{color:#991b1b}
 /* ClaudeCode 2026-08-21 — the three-line sign-in page. Body copy is the page. */
 .line{font-size:17px;line-height:1.6;color:#1a1a1a;margin:0 0 14px}
+.signedin{font-size:13px;line-height:1.5;color:#6b7280;margin:14px 0 0;word-break:break-word} /* -- ClaudeCode 2026-11-28 (H2 review): the wrong-account page's "You signed in as" line */
 .footer-line{font-size:12px;color:#999;margin:16px 0 0;text-align:center}
 .copy{color:inherit;text-decoration:none}.copy:hover{text-decoration:underline}
 .offscreen{position:absolute;left:-9999px;width:1px;height:1px;opacity:0}

@@ -106,7 +106,8 @@ function captureLogs(): { lines: string[]; restore: () => void } {
 test('H2: a full-record read leaves one line with the reader, tenant, registration and right-most address', async () => {
   const cap = captureLogs();
   try {
-    const r = { headers: { authorization: token({ sub: 'u', email: 'admin@example.com', role: 'admin', tenant_id: TENANT }), 'x-forwarded-for': '203.0.113.1, 198.51.100.9', 'user-agent': 'Admin/1' } };
+    // -- review: the address is req.ip (trust proxy true = left-most entry), never the right-most
+    const r = { ip: '198.51.100.9', headers: { authorization: token({ sub: 'u', email: 'admin@example.com', role: 'admin', tenant_id: TENANT }), 'x-forwarded-for': '198.51.100.9, 203.0.113.1', 'user-agent': 'Admin/1' } };
     const out = await summaryForRequest(r as any, full(), scope([TENANT]));
     assert.ok('seats' in out, 'the admin got the full record');
   } finally { cap.restore(); }
@@ -131,9 +132,25 @@ test('H2: a public (or non-admin) read is not a full read and is not recorded as
 test('H2: the wrong-account page says which account the visitor signed in with — and names no other', async () => {
   const { renderSeatRefused } = await import('./interstitial.js');
   const html = renderSeatRefused({ email: 'visitor@example.net', tenantName: 'Example Co', intendedEmail: null, retryUrl: '/authorize/r/x' });
-  assert.ok(html.includes('You signed in as visitor@example.net'));
+  assert.ok(html.includes('<p class="signedin">You signed in as visitor@example.net</p>'), 'styled line');
   assert.ok(html.includes('Sign in with an account that has a seat on <b>Example Co</b>.'));
   assert.ok(!html.includes('person@example.com'));
   const escaped = renderSeatRefused({ email: '<b>x</b>@example.net', tenantName: 'T', intendedEmail: null });
   assert.ok(!escaped.includes('<b>x</b>'), 'escaped');
+});
+
+test('H2 review: the revoke route records its full-record answer (via: revoke), and the line has a style rule', async () => {
+  const { recordFullRead } = await import('./registrations-api.js');
+  const lines: string[] = [];
+  const orig = console.log;
+  console.log = (m: string) => { lines.push(String(m)); };
+  try { recordFullRead({ ip: '198.51.100.10', headers: {} } as any, { email: 'a@example.com', role: 'admin', tenantId: TENANT, isPlatformAdmin: false } as any, full(), 'revoke'); } finally { console.log = orig; }
+  const l = JSON.parse(lines[0]);
+  assert.equal(l.via, 'revoke');
+  assert.equal(l.client_addr, '198.51.100.10');
+  const { readFileSync } = await import('node:fs');
+  const api = readFileSync(new URL('./registrations-api.ts', import.meta.url), 'utf8');
+  assert.ok(api.includes("recordFullRead(req, caller, fullAfter, 'revoke');"));
+  const ui = readFileSync(new URL('./ui.ts', import.meta.url), 'utf8');
+  assert.ok(ui.includes('.signedin{'));
 });
