@@ -119,7 +119,7 @@ function envName(field: string): string {
   return /^[A-Za-z_]/.test(n) ? n : `_${n}`;
 }
 
-function buildLinkResult(r: {
+export function buildLinkResult(r: { // -- ClaudeCode 2026-11-28: exported for its test
   link: string;
   expires_at: string;
   provider: string;
@@ -142,17 +142,19 @@ function buildLinkResult(r: {
       'It expires at expires_at even if unused.',
       'NEVER print, echo, log or return the secret value — not in output, files, commits or chat. Let the launched process read it directly.',
       'One fetch = either ONE field via ?field=<name> (text/plain) or the WHOLE bundle as JSON (no ?field). Not both.',
+      // -- ClaudeCode 2026-11-28 (reveal on POST, step 1): fetch with POST (Keys answers POST exactly like GET).
+      'Fetch it with POST (curl -X POST; Python method="POST"). A preview robot or a browser prefetch never POSTs.',
     ],
     usage: {
       bash_one_field:
         `# Injects ${f} as an env var for ONE process only; nothing is echoed. -f makes curl fail (empty) on 404/410.\n` +
-        `${v}="$(curl -sf ${shQuote(`${r.link}?field=${encodeURIComponent(f)}`)})" your_command --args`,
+        `${v}="$(curl -sf -X POST ${shQuote(`${r.link}?field=${encodeURIComponent(f)}`)})" your_command --args`,
       python_whole_bundle:
         `# Launch: pass only the LINK; the script fetches the JSON itself.\n` +
         `LSP_KEY_LINK=${shQuote(r.link)} python3 your_script.py\n\n` +
         `# your_script.py\n` +
         `import json, os, urllib.request\n` +
-        `with urllib.request.urlopen(os.environ.pop("LSP_KEY_LINK")) as resp:\n` +
+        `with urllib.request.urlopen(urllib.request.Request(os.environ.pop("LSP_KEY_LINK"), method="POST")) as resp:\n` +
         `    creds = json.load(resp)["keys"]  # {${r.fields.map((x) => `"${x}": ...`).join(', ')}} - never print it\n` +
         `# use creds["${f}"] ...`,
     },
