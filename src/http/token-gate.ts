@@ -4,7 +4,8 @@
 // registrations API (registrations-api.ts authenticate): refresh tokens (typ 'refresh', 30 days,
 // role frozen at issue) and other apps' tokens included. Before refusing anything we record, for
 // every ACCEPTED token, the facts needed to know what would break: app id, audience, typ, role,
-// the caller's user-agent and right-most forwarded address. Never the token, never the email.
+// the caller's user-agent and address (req.ip with trust proxy on: the LEFT-most forwarded entry). Never the
+// token, never the email.
 //
 // The refusal is behind CONNECT_TOKEN_STRICT, OFF by default. With it 'on':
 //   - typ 'refresh' is refused;
@@ -78,25 +79,48 @@ export function refusalReason(claims: Record<string, unknown>): string | null {
 // -- ClaudeCode 2026-11-28 (H1 review): FOLDED log. The first line of each token kind (where + facts +
 // would_refuse + outcome) per 10 minutes, carrying how many were seen since the last line of that kind.
 export const TOKEN_LOG_FOLD_MS = 10 * 60 * 1000;
-const folded = new Map<string, { last: number; since: number }>();
+// -- ClaudeCode 2026-11-28 (H1 review follow-up): each kind keeps the fields of its last line, so a 10-minute
+// timer (unref'd) can write any count still pending — before, a kind's running count was written only when
+// the NEXT token of that kind arrived after the window, so a burst then silence was never recorded.
+const folded = new Map<string, { last: number; since: number; base: Record<string, unknown> }>();
+let tokenLogClock: () => number = () => Date.now();
+let tokenLogTimer: ReturnType<typeof setInterval> | null = null;
 /** Tests only. */
 export function __resetTokenLogForTests(): void { folded.clear(); }
+/** Tests only: a fixed clock (null = the real one). */
+export function __setTokenLogClockForTests(c: (() => number) | null): void { tokenLogClock = c ?? (() => Date.now()); }
+/** Tests only: run the timer's work now. */
+export function __flushTokenLogForTests(): void { flushPendingCounts(); }
+/** The log cleaner shared with registrations-api.ts: control characters (and U+2028/U+2029) removed, cut. */
+export const clipForLog = clip;
+
+function flushPendingCounts(): void {
+  const now = tokenLogClock();
+  for (const [key, hit] of folded) {
+    if (hit.since > 0 && now - hit.last >= TOKEN_LOG_FOLD_MS) {
+      console.log(JSON.stringify({ ...hit.base, count: hit.since }));
+      folded.set(key, { ...hit, last: now, since: 0 });
+    }
+  }
+}
 
 function foldedLine(event: string, where: string, claims: Record<string, unknown>, req: Pick<Request, 'headers' | 'ip' | 'socket'>, extra: Record<string, unknown>): void {
   const facts = tokenFacts(claims);
   const key = JSON.stringify([event, where, facts, extra]);
-  const now = Date.now();
-  const hit = folded.get(key) ?? { last: 0, since: 0 };
-  hit.since += 1;
-  if (now - hit.last < TOKEN_LOG_FOLD_MS) { folded.set(key, hit); return; }
-  if (folded.size > 2000) folded.clear();
-  console.log(JSON.stringify({
+  const now = tokenLogClock();
+  const base = {
     event, where, ...facts, ...extra,
-    count: hit.since,
     ua: clip(req.headers['user-agent'], 160),
     client_addr: clip(clientAddress(req), 64),
-  }));
-  folded.set(key, { last: now, since: 0 });
+  };
+  if (!tokenLogTimer) { tokenLogTimer = setInterval(flushPendingCounts, TOKEN_LOG_FOLD_MS); tokenLogTimer.unref?.(); }
+  const hit = folded.get(key) ?? { last: 0, since: 0, base };
+  hit.since += 1;
+  hit.base = base;
+  if (now - hit.last < TOKEN_LOG_FOLD_MS) { folded.set(key, hit); return; }
+  if (folded.size > 2000) folded.clear();
+  console.log(JSON.stringify({ ...base, count: hit.since }));
+  folded.set(key, { last: now, since: 0, base });
 }
 
 /** Record the token and decide: returns the refusal reason (strict mode only) or null. A refused token

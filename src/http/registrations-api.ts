@@ -14,7 +14,7 @@
 // public key — the same verification `verifyAccessToken` already does for /mcp.
 // Connect mints nothing and asks Trust for nothing here.
 import type { Express, Request, Response } from 'express';
-import { gateToken } from './token-gate.js'; // -- ClaudeCode 2026-11-28 (H1)
+import { gateToken, clipForLog } from './token-gate.js'; // -- ClaudeCode 2026-11-28 (H1) + shared log cleaner
 import express from 'express';
 import jwt from 'jsonwebtoken';
 import { trustPublicKey } from './trust.js';
@@ -76,7 +76,8 @@ function requireAdmin(req: Request, res: Response): Caller | undefined {
  *  public view for everyone else, including a bad or missing token. */
 // -- ClaudeCode 2026-11-28 (security H2): every read of a registration's FULL record (the seat roster
 // and intended account) leaves one line: who read it, for which tenant and registration, from where.
-const clipLog = (v: unknown, n = 120): string | null => (typeof v === 'string' && v.length > 0 ? v.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, n) : null);
+// -- ClaudeCode 2026-11-28 (H2 review follow-up): the same cleaner as token-gate.ts (also strips U+2028 / U+2029).
+const clipLog = (v: unknown, n = 120): string | null => clipForLog(v, n);
 // -- ClaudeCode 2026-11-28 (H2 review): the address is req.ip with trust proxy true (left-most entry).
 export function recordFullRead(req: Pick<Request, 'headers'> & { ip?: string }, caller: Caller, full: RegistrationSummary, via: 'summary' | 'revoke' = 'summary'): void {
   console.log(JSON.stringify({
