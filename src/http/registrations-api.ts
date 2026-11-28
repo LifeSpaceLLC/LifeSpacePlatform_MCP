@@ -19,11 +19,12 @@ import jwt from 'jsonwebtoken';
 import { trustPublicKey } from './trust.js';
 import { getSubtreeIds } from './tenants.js';
 import {
-  createRegistration, listRegistrations, registrationSummary, revokeRegistration,
+  createRegistration, listRegistrations, registrationSummary, revokeRegistration, publicSummary,
   isRegistrationId, resourceUrl, authorizeUrlFor,
 } from './registrations.js';
+import type { RegistrationSummary, PublicRegistrationSummary } from './registrations.js';
 
-interface Caller {
+export interface Caller {
   email: string;
   tenantId: string;
   role: string;
@@ -67,6 +68,23 @@ function requireAdmin(req: Request, res: Response): Caller | undefined {
   return caller;
 }
 
+/** -- ClaudeCode 2026-11-28 (B2): the full summary for an administrator whose scope (own
+ *  tenant + subtree, the same rule as list/revoke) holds the registration's tenant; the
+ *  public view for everyone else, including a bad or missing token. */
+export async function summaryForRequest(
+  req: Pick<Request, 'headers'>,
+  full: RegistrationSummary,
+  scopeOf: (caller: Caller) => Promise<string[]> = callerScope,
+): Promise<RegistrationSummary | PublicRegistrationSummary> {
+  const caller = authenticate(req as Request);
+  if (caller && full.tenant && (ADMIN_ROLES.has(caller.role) || caller.isPlatformAdmin)) {
+    try {
+      if ((await scopeOf(caller)).includes(full.tenant.id)) return full;
+    } catch { /* fall through to the public view */ }
+  }
+  return publicSummary(full);
+}
+
 /** The tenants this caller may register a connection for: their own tenant and
  *  everything beneath it. A platform admin is still resolved through the same
  *  subtree call — from the LSP root that is the whole tree, which is correct. */
@@ -96,10 +114,10 @@ function shape(r: Awaited<ReturnType<typeof listRegistrations>>[number]) {
 export function mountRegistrationsApi(app: Express): void {
   const json = express.json();
 
-  // PUBLIC. Non-secret by construction: labels an admin typed, a tenant name,
-  // the seat addresses for that tenant, and timestamps. No token, no key, no
-  // client secret, and no tenant content. This is what /lsp-auth prints beside
-  // the sign-in link so nobody has to click a bare URL to find out what it is.
+  // PUBLIC, but minimal. -- ClaudeCode 2026-11-28 (security, order B2): anyone gets the
+  // labels, the tenant name, the status and the two links (what /lsp-auth prints beside the
+  // sign-in link). The seat roster, the intended account and the rest of the record go only
+  // to a signed-in administrator of that tenant (or of a tenant above it).
   app.get('/connect/v1/registrations/:id/summary', async (req, res) => {
     const id = String(req.params.id ?? '');
     if (!isRegistrationId(id)) {
@@ -107,7 +125,9 @@ export function mountRegistrationsApi(app: Express): void {
       return;
     }
     try {
-      res.json(await registrationSummary(id));
+      const full = await registrationSummary(id);
+      res.set('Cache-Control', 'no-store').set('Vary', 'Authorization');
+      res.json(await summaryForRequest(req, full));
     } catch {
       res.status(500).json({ error: 'Could not read the registration' });
     }
