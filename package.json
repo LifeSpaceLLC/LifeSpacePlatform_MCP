@@ -10,6 +10,7 @@
   },
   "scripts": {
     "build": "tsc",
+    "test": "DATABASE_URL=${DATABASE_URL:-postgres://offline/none} node --import tsx --test \"src/**/*.test.ts\"",
     "dev": "tsx src/server.ts",
     "dev:http": "tsx src/server-http.ts",
     "start:http": "node dist/server-http.js",

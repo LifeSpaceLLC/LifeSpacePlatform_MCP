@@ -55,6 +55,7 @@ import { tenantName } from './http/tenants.js';
 // management API. See http/registrations.ts for why the id lives in the URL.
 import { isRegistrationId, issuerFor, resourceUrl, registrationSummary } from './http/registrations.js';
 import { mountRegistrationsApi } from './http/registrations-api.js';
+import { noStorePages } from './http/no-store.js';
 
 const CONNECT_BASE_URL = process.env.CONNECT_BASE_URL ?? 'https://connect.lifespace.com';
 const issuerUrl = new URL(CONNECT_BASE_URL);
@@ -63,6 +64,8 @@ const resourceServerUrl = new URL('/mcp', CONNECT_BASE_URL);
 const provider = new ConnectOAuthProvider();
 const app = express();
 app.set('trust proxy', true); // Railway terminates TLS in front of us
+// -- ClaudeCode 2026-11-28 (D3): sign-in and per-registration pages are never cached.
+app.use(noStorePages);
 
 app.get('/health', (_req, res) => {
   res.json({ status: 'ok', service: 'lifespace-connect', transport: 'streamable-http' });

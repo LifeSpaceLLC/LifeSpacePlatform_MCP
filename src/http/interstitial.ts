@@ -182,9 +182,13 @@ export function renderInterstitial(o: InterstitialOptions): string {
   // runs). It must NOT echo what the asker claims (`?tenant_hint=` is untrusted).
   const headline = tenantHeadline(summary);
   const line1 = askedByLine(summary, o.clientName, o.origin);
-  const line2 = summary && summary.status !== 'unknown'
-    ? signInLine(summary)
-    : 'Sign in with your LifeSpace account — the tenant is chosen after sign-in.';
+  // -- ClaudeCode 2026-11-28 (security, order D3): the account a link is for is named only while
+  // the registration is ACTIVE. A revoked or expired link says so (notice below) and names no one.
+  const line2 = !summary || summary.status === 'unknown'
+    ? 'Sign in with your LifeSpace account — the tenant is chosen after sign-in.'
+    : summary.status === 'active'
+      ? signInLine(summary)
+      : '';
   // The caller-typed `tenant_hint` is deliberately NOT rendered (doctrine, 08-21:
   // nothing an asker can type appears on this page). A tenant is NAMED only on a
   // registered connection — that is what registrations are for.
@@ -201,7 +205,7 @@ export function renderInterstitial(o: InterstitialOptions): string {
   return SHELL('LifeSpace Connect', `
     ${headline}
     <p class="line">${line1}</p>
-    <p class="line">${line2}</p>
+    ${line2 ? `<p class="line">${line2}</p>` : ''}
     ${notice}
     ${button}
     <p class="footer-line"><a href="#" id="copybtn" class="copy">Wrong browser? Copy this link and open it there.</a></p>

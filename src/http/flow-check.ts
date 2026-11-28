@@ -342,7 +342,7 @@ assert('module filtering is otherwise unchanged',
 // stating server records. These checks pin (a) that the id can only arrive
 // structurally, (b) that each validity state renders and gates Continue the way
 // it claims to, and (c) that a seat mismatch is a hard stop, not a fallback.
-const REG_ID = '7f3a1c92-4b8e-4d21-9a6f-2c5e8b10d4a3';
+const REG_ID = 'c0000000-0000-4000-8000-0000000000e1'; // -- ClaudeCode 2026-11-28 (G1): test value, not a real registration
 
 assert('a registration id is read off the resource path',
   registrationIdFromPath(`/mcp/r/${REG_ID}`) === REG_ID);
