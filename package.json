@@ -2,6 +2,7 @@
   "name": "@lifespace/mcp",
   "version": "0.2.0",
   "description": "LifeSpace Platform MCP \u2014 stdio server (Claude Code) + Streamable-HTTP remote server (LifeSpace Connect) wrapping live LSP services as first-class MCP tools.",
+  "private": true,
   "type": "module",
   "main": "dist/server.js",
   "bin": {
@@ -21,6 +22,9 @@
   "files": [
     "dist",
     "src",
+    "!src/http/flow-check.ts",
+    "!dist/http/flow-check.js",
+    "!dist/http/flow-check.js.map",
     "tsconfig.json",
     "README.md"
   ],
