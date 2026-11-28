@@ -71,6 +71,28 @@ function requireAdmin(req: Request, res: Response): Caller | undefined {
 /** -- ClaudeCode 2026-11-28 (B2): the full summary for an administrator whose scope (own
  *  tenant + subtree, the same rule as list/revoke) holds the registration's tenant; the
  *  public view for everyone else, including a bad or missing token. */
+// -- ClaudeCode 2026-11-28 (security H2): every read of a registration's FULL record (the seat roster
+// and intended account) leaves one line: who read it, for which tenant and registration, from where.
+const clipLog = (v: unknown, n = 120): string | null => (typeof v === 'string' && v.length > 0 ? v.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, n) : null);
+function rightMostForwarded(req: Pick<Request, 'headers'>): string | null {
+  const raw = req.headers['x-forwarded-for'];
+  const joined = Array.isArray(raw) ? raw.join(',') : raw;
+  if (typeof joined !== 'string') return null;
+  const parts = joined.split(',').map((x) => x.trim()).filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : null;
+}
+export function recordFullRead(req: Pick<Request, 'headers'>, caller: Caller, full: RegistrationSummary): void {
+  console.log(JSON.stringify({
+    event: 'connect_registration_full_read',
+    caller_email: clipLog(caller.email, 254),
+    caller_role: clipLog(caller.role, 30),
+    tenant_id: clipLog(full.tenant?.id, 64),
+    registration_id: clipLog((full as { registration_id?: string }).registration_id, 64),
+    client_addr: clipLog(rightMostForwarded(req), 64),
+    ua: clipLog(req.headers['user-agent'], 160),
+  }));
+}
+
 export async function summaryForRequest(
   req: Pick<Request, 'headers'>,
   full: RegistrationSummary,
@@ -79,7 +101,10 @@ export async function summaryForRequest(
   const caller = authenticate(req as Request);
   if (caller && full.tenant && (ADMIN_ROLES.has(caller.role) || caller.isPlatformAdmin)) {
     try {
-      if ((await scopeOf(caller)).includes(full.tenant.id)) return full;
+      if ((await scopeOf(caller)).includes(full.tenant.id)) {
+        recordFullRead(req, caller, full); // -- ClaudeCode 2026-11-28 (security H2)
+        return full;
+      }
     } catch { /* fall through to the public view */ }
   }
   return publicSummary(full);

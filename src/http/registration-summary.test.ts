@@ -94,3 +94,46 @@ test('a scope lookup that fails falls back to the public view', async () => {
   const v = await summaryForRequest(req(token({ role: 'admin', tenant_id: TENANT })), full(), async () => { throw new Error('db down'); });
   assertPublic(v as Record<string, unknown>);
 });
+
+// ── H2 (2026-11-28): every read of the FULL record is recorded; public reads are not ── ClaudeCode
+function captureLogs(): { lines: string[]; restore: () => void } {
+  const lines: string[] = [];
+  const orig = console.log;
+  console.log = (m: string) => { lines.push(String(m)); };
+  return { lines, restore: () => { console.log = orig; } };
+}
+
+test('H2: a full-record read leaves one line with the reader, tenant, registration and right-most address', async () => {
+  const cap = captureLogs();
+  try {
+    const r = { headers: { authorization: token({ sub: 'u', email: 'admin@example.com', role: 'admin', tenant_id: TENANT }), 'x-forwarded-for': '203.0.113.1, 198.51.100.9', 'user-agent': 'Admin/1' } };
+    const out = await summaryForRequest(r as any, full(), scope([TENANT]));
+    assert.ok('seats' in out, 'the admin got the full record');
+  } finally { cap.restore(); }
+  const reads = cap.lines.map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter((l) => l?.event === 'connect_registration_full_read');
+  assert.equal(reads.length, 1);
+  assert.deepEqual(
+    { e: reads[0].caller_email, t: reads[0].tenant_id, r: reads[0].registration_id, a: reads[0].client_addr, ua: reads[0].ua },
+    { e: 'admin@example.com', t: TENANT, r: REG, a: '198.51.100.9', ua: 'Admin/1' },
+  );
+  assert.ok(!cap.lines.join('\n').includes('other@example.com'), 'the roster itself is never logged');
+});
+
+test('H2: a public (or non-admin) read is not a full read and is not recorded as one', async () => {
+  const cap = captureLogs();
+  try {
+    await summaryForRequest(req() as any, full(), scope([TENANT]));
+    await summaryForRequest(req(token({ sub: 'u', email: 'user@example.com', role: 'user', tenant_id: TENANT })) as any, full(), scope([TENANT]));
+  } finally { cap.restore(); }
+  assert.equal(cap.lines.filter((l) => l.includes('connect_registration_full_read')).length, 0);
+});
+
+test('H2: the wrong-account page says which account the visitor signed in with — and names no other', async () => {
+  const { renderSeatRefused } = await import('./interstitial.js');
+  const html = renderSeatRefused({ email: 'visitor@example.net', tenantName: 'Example Co', intendedEmail: null, retryUrl: '/authorize/r/x' });
+  assert.ok(html.includes('You signed in as visitor@example.net'));
+  assert.ok(html.includes('Sign in with an account that has a seat on <b>Example Co</b>.'));
+  assert.ok(!html.includes('person@example.com'));
+  const escaped = renderSeatRefused({ email: '<b>x</b>@example.net', tenantName: 'T', intendedEmail: null });
+  assert.ok(!escaped.includes('<b>x</b>'), 'escaped');
+});
