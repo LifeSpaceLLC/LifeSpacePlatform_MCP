@@ -226,6 +226,34 @@ export async function registrationSummary(id: string): Promise<RegistrationSumma
   };
 }
 
+/** -- ClaudeCode 2026-11-28 (security, order B2): what the PUBLIC summary route serves to a
+ *  caller who is not an administrator of the registration's tenant. The labels, the tenant
+ *  NAME, the status and the two links, nothing about people: no seat roster, no intended
+ *  address or role, no creator, no tenant id, no timestamps. The 11-27 scan found the full
+ *  roster (emails + roles) served to anyone holding an id, revoked registrations included.
+ *  Connect's own pages still read the full summary server-side. */
+export interface PublicRegistrationSummary {
+  registration_id: string;
+  status: RegistrationStatus;
+  session_label: string | null;
+  folder_label: string | null;
+  tenant: { name: string } | null;
+  resource_url: string;
+  sign_in_url: string;
+}
+
+export function publicSummary(s: RegistrationSummary): PublicRegistrationSummary {
+  return {
+    registration_id: s.registration_id,
+    status: s.status,
+    session_label: s.session_label,
+    folder_label: s.folder_label,
+    tenant: s.tenant ? { name: s.tenant.name } : null,
+    resource_url: s.resource_url,
+    sign_in_url: s.sign_in_url,
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Writes
 
