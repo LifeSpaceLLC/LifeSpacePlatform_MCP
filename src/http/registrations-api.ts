@@ -14,6 +14,7 @@
 // public key — the same verification `verifyAccessToken` already does for /mcp.
 // Connect mints nothing and asks Trust for nothing here.
 import type { Express, Request, Response } from 'express';
+import { recordAcceptedToken, refusalReason } from './token-gate.js'; // -- ClaudeCode 2026-11-28 (H1)
 import express from 'express';
 import jwt from 'jsonwebtoken';
 import { trustPublicKey } from './trust.js';
@@ -45,6 +46,9 @@ function authenticate(req: Request): Caller | undefined {
   } catch {
     return undefined;
   }
+  // -- ClaudeCode 2026-11-28 (security H1): record every accepted token; refuse only with the switch on.
+  recordAcceptedToken('registrations_api', claims, req);
+  if (refusalReason(claims)) return undefined;
   const role = typeof claims.role === 'string' ? claims.role : '';
   const scopes = Array.isArray(claims.scopes) ? (claims.scopes as string[]) : [];
   return {

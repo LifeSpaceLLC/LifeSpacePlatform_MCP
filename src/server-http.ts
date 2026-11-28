@@ -41,6 +41,7 @@ import {
   type CallerClaims,
 } from './http/tools.js';
 import { requestContext } from './request-context.js';
+import { recordAcceptedToken, refusalReason } from './http/token-gate.js'; // -- ClaudeCode 2026-11-28 (H1)
 import { errText } from './client.js';
 import {
   renderStartPage,
@@ -320,6 +321,19 @@ const bearerAuth = requireBearerAuth({
   resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(resourceServerUrl),
 });
 
+// -- ClaudeCode 2026-11-28 (security H1): after the SDK accepted the token: record it (never the token),
+// and refuse it only when CONNECT_TOKEN_STRICT=on (src/http/token-gate.ts).
+const tokenGate: express.RequestHandler = (req, res, next) => {
+  const claims = ((req.auth?.extra?.claims as Record<string, unknown>) ?? {});
+  recordAcceptedToken('mcp', claims, req);
+  const why = refusalReason(claims);
+  if (why) {
+    res.status(401).json({ error: 'invalid_token', error_description: 'This token is not accepted here' });
+    return;
+  }
+  next();
+};
+
 // ClaudeCode 2026-08-19 01:56 PM PDT — lifted out of the inline /mcp handler so
 // the per-registration endpoint below runs the SAME code, not a copy of it.
 const handleMcpPost: express.RequestHandler = async (req, res) => {
@@ -354,7 +368,7 @@ const handleMcpPost: express.RequestHandler = async (req, res) => {
   }
 };
 
-app.post('/mcp', cors(), express.json(), bearerAuth, handleMcpPost);
+app.post('/mcp', cors(), express.json(), bearerAuth, tokenGate, handleMcpPost);
 
 // ClaudeCode 2026-08-19 01:56 PM PDT — the PER-REGISTRATION MCP endpoint. Same
 // handler, same stateless transport, same claims-filtered tool set: the ONLY
@@ -373,7 +387,7 @@ app.post(`/mcp/r${REG_PATH}`, cors(), express.json(), (req, res, next) => {
     verifier: provider,
     resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(new URL(`/mcp/r/${id}`, CONNECT_BASE_URL)),
   })(req, res, next);
-}, handleMcpPost);
+}, tokenGate, handleMcpPost);
 
 // Stateless mode: no server-initiated SSE stream, no session teardown.
 app.get('/mcp', (_req, res) => res.status(405).json({ error: 'Method Not Allowed' }));
