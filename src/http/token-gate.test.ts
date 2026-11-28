@@ -1,65 +1,76 @@
-// -- ClaudeCode 2026-11-28 (security H1): record every accepted token (never the token); refuse
-// typ=refresh and foreign audiences only when CONNECT_TOKEN_STRICT=on.
-import { test } from 'node:test';
+// -- ClaudeCode 2026-11-28 (security H1, review round 1): record (folded) every token Connect checks — never
+// the token, email, user id or tenant; refuse refresh, purpose, foreign audience and (no audience) foreign
+// app only when CONNECT_TOKEN_STRICT=on; a refused token is its own event. Address = req.ip (left-most).
+import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { recordAcceptedToken, refusalReason, wouldRefuse, tokenFacts, PLATFORM_APP_ID } from './token-gate.js';
+import { gateToken, refusalReason, wouldRefuse, tokenFacts, clientAddress, PLATFORM_APP_ID, __resetTokenLogForTests } from './token-gate.js';
 
 const CONNECT = 'c0000000-0000-4000-8000-0000000000c0';
 const OTHER_APP = 'c0000000-0000-4000-8000-0000000000d0';
 process.env.CONNECT_TRUST_APP_ID = CONNECT;
-const req = (xff: string, ua = 'mcp-remote/0.1') => ({ headers: { 'x-forwarded-for': xff, 'user-agent': ua }, socket: { remoteAddress: '10.0.0.1' } }) as any;
+const req = (ip: string, ua = 'mcp-remote/0.1') => ({ headers: { 'x-forwarded-for': `${ip}, 203.0.113.250`, 'user-agent': ua }, ip, socket: { remoteAddress: '10.0.0.1' } }) as any;
 
-function capture(fn: () => void): string[] {
+function capture(fn: () => void): any[] {
   const lines: string[] = [];
   const orig = console.log;
   console.log = (m: string) => { lines.push(String(m)); };
   try { fn(); } finally { console.log = orig; }
-  return lines;
+  return lines.map((l) => JSON.parse(l));
 }
+beforeEach(() => { __resetTokenLogForTests(); delete process.env.CONNECT_TOKEN_STRICT; });
 
-test('every accepted token leaves one line: app id, audience, typ, role, user agent, right-most address — never the token or email', () => {
-  const claims = { app_id: CONNECT, aud: CONNECT, role: 'user', email: 'person@example.com', tenant_id: 'c0000000-0000-4000-8000-0000000000e0', sub: 'u1' };
-  const lines = capture(() => recordAcceptedToken('mcp', claims, req('203.0.113.9, 198.51.100.7')));
-  assert.equal(lines.length, 1);
-  const l = JSON.parse(lines[0]);
-  assert.deepEqual(
-    { event: l.event, where: l.where, app_id: l.app_id, aud: l.aud, typ: l.typ, role: l.role, ua: l.ua, client_addr: l.client_addr, would_refuse: l.would_refuse },
-    { event: 'connect_token_accepted', where: 'mcp', app_id: CONNECT, aud: [CONNECT], typ: null, role: 'user', ua: 'mcp-remote/0.1', client_addr: '198.51.100.7', would_refuse: null },
-  );
-  assert.ok(!lines[0].includes('person@example.com') && !lines[0].includes('u1"') && !lines[0].includes('0000000000e0'));
+test('address is req.ip (the left-most entry with trust proxy true), never the right-most', () => {
+  assert.equal(clientAddress(req('198.51.100.7')), '198.51.100.7');
+  assert.equal(clientAddress({ socket: { remoteAddress: '10.0.0.9' } } as any), '10.0.0.9');
 });
 
-test('switch OFF (default): nothing is refused — behaviour unchanged', () => {
-  delete process.env.CONNECT_TOKEN_STRICT;
-  for (const c of [{ typ: 'refresh' }, { aud: OTHER_APP }, { aud: [CONNECT, OTHER_APP] }, {}]) assert.equal(refusalReason(c), null);
+test('one folded line per token kind per 10 minutes, with a running count — never the token, email, user id or tenant', () => {
+  const claims = { app_id: CONNECT, aud: CONNECT, role: 'user', email: 'person@example.com', tenant_id: 'c0000000-0000-4000-8000-0000000000e0', sub: 'user-123' };
+  const lines = capture(() => { for (let i = 0; i < 50; i += 1) gateToken('mcp', claims, req('198.51.100.7')); });
+  assert.equal(lines.length, 1, 'folded');
+  assert.equal(lines[0].event, 'connect_token_accepted');
+  assert.equal(lines[0].count, 1, 'the first line of the window');
+  assert.equal(lines[0].client_addr, '198.51.100.7');
+  const raw = JSON.stringify(lines);
+  for (const s of ['person@example.com', 'user-123', '0000000000e0']) assert.ok(!raw.includes(s), s);
+  // a different kind gets its own first line
+  const other = capture(() => gateToken('mcp', { ...claims, role: 'admin' }, req('198.51.100.7')));
+  assert.equal(other.length, 1);
 });
 
-test('switch ON: typ=refresh and a foreign audience are refused; Platform, Connect and no-aud pass', () => {
+test('switch OFF (default): nothing is refused, and every kind is logged as accepted with what strict would do', () => {
+  for (const c of [{ typ: 'refresh' }, { aud: OTHER_APP }, { purpose: 'x', app_id: CONNECT }, { app_id: OTHER_APP }]) {
+    assert.equal(refusalReason(c), null);
+    const l = capture(() => assert.equal(gateToken('mcp', c, req('198.51.100.8')), null));
+    assert.equal(l[0].event, 'connect_token_accepted');
+    assert.ok(l[0].would_refuse, JSON.stringify(c));
+  }
+});
+
+test('switch ON: refresh, purpose, foreign/empty audience and (no audience) foreign app are refused — as a separate refused event', () => {
   process.env.CONNECT_TOKEN_STRICT = 'on';
-  try {
-    assert.equal(refusalReason({ typ: 'refresh', aud: CONNECT }), 'refresh_token');
-    assert.equal(refusalReason({ aud: OTHER_APP }), 'audience');
-    assert.equal(refusalReason({ aud: [CONNECT, OTHER_APP] }), 'audience');
-    assert.equal(refusalReason({ aud: [] }), 'audience');
-    assert.equal(refusalReason({ aud: CONNECT }), null);
-    assert.equal(refusalReason({ aud: PLATFORM_APP_ID.toUpperCase() }), null, 'case-insensitive');
-    assert.equal(refusalReason({ app_id: 'agent-app' }), null, 'agent tokens carry no aud');
-  } finally { delete process.env.CONNECT_TOKEN_STRICT; }
+  assert.equal(wouldRefuse({ typ: 'refresh', aud: CONNECT }), 'refresh_token');
+  assert.equal(wouldRefuse({ purpose: 'spaces-home', aud: CONNECT }), 'purpose_token');
+  assert.equal(wouldRefuse({ aud: OTHER_APP }), 'audience');
+  assert.equal(wouldRefuse({ aud: [] }), 'audience');
+  assert.equal(wouldRefuse({ app_id: OTHER_APP }), 'app_id', 'no audience: the app must be accepted');
+  assert.equal(wouldRefuse({ aud: CONNECT }), null);
+  assert.equal(wouldRefuse({ app_id: PLATFORM_APP_ID.toUpperCase() }), null, 'no-aud Platform token passes');
+  const l = capture(() => assert.equal(gateToken('registrations_api', { typ: 'refresh', app_id: CONNECT }, req('198.51.100.9')), 'refresh_token'));
+  assert.equal(l[0].event, 'connect_token_refused');
+  assert.equal(l[0].reason, 'refresh_token');
 });
 
-test('the log says what strict mode WOULD do, even with the switch off', () => {
-  assert.equal(wouldRefuse({ typ: 'refresh' }), 'refresh_token');
-  const l = JSON.parse(capture(() => recordAcceptedToken('registrations_api', { typ: 'refresh', app_id: PLATFORM_APP_ID }, req('198.51.100.8')))[0]);
-  assert.equal(l.would_refuse, 'refresh_token');
-  assert.equal(l.where, 'registrations_api');
-  assert.equal(tokenFacts({ role: 'x\u0000y' }).role, 'xy', 'control characters stripped');
+test('control characters and U+2028/U+2029 are stripped', () => {
+  assert.equal(tokenFacts({ role: 'x\u0000y z ' }).role, 'xyz');
 });
 
 test('both /mcp routes and the registrations API run the gate', () => {
   const server = readFileSync(new URL('../server-http.ts', import.meta.url), 'utf8');
   assert.ok(server.includes("app.post('/mcp', cors(), express.json(), bearerAuth, tokenGate, handleMcpPost);"));
-  assert.ok(server.includes('}, tokenGate, handleMcpPost);'), 'per-registration /mcp/r/:id');
+  assert.ok(server.includes('}, tokenGate, handleMcpPost);'));
+  assert.ok(server.includes("app.set('trust proxy', true)"), 'trust proxy stays true');
   const reg = readFileSync(new URL('./registrations-api.ts', import.meta.url), 'utf8');
-  assert.ok(reg.includes("recordAcceptedToken('registrations_api', claims, req);") && reg.includes('if (refusalReason(claims)) return undefined;'));
+  assert.ok(reg.includes("if (gateToken('registrations_api', claims, req)) return undefined;"));
 });

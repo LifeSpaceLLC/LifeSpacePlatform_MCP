@@ -41,7 +41,7 @@ import {
   type CallerClaims,
 } from './http/tools.js';
 import { requestContext } from './request-context.js';
-import { recordAcceptedToken, refusalReason } from './http/token-gate.js'; // -- ClaudeCode 2026-11-28 (H1)
+import { gateToken } from './http/token-gate.js'; // -- ClaudeCode 2026-11-28 (H1)
 import { errText } from './client.js';
 import {
   renderStartPage,
@@ -325,8 +325,7 @@ const bearerAuth = requireBearerAuth({
 // and refuse it only when CONNECT_TOKEN_STRICT=on (src/http/token-gate.ts).
 const tokenGate: express.RequestHandler = (req, res, next) => {
   const claims = ((req.auth?.extra?.claims as Record<string, unknown>) ?? {});
-  recordAcceptedToken('mcp', claims, req);
-  const why = refusalReason(claims);
+  const why = gateToken('mcp', claims, req); // -- H1: record (folded); refuse only in strict mode
   if (why) {
     res.status(401).json({ error: 'invalid_token', error_description: 'This token is not accepted here' });
     return;

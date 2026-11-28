@@ -26,15 +26,10 @@ export function strictTokens(): boolean {
   return (process.env.CONNECT_TOKEN_STRICT ?? '').trim().toLowerCase() === 'on';
 }
 
-/** Right-most X-Forwarded-For entry (what the edge saw), else the socket address. */
-export function clientAddress(req: Pick<Request, 'headers' | 'socket'>): string {
-  const raw = req.headers['x-forwarded-for'];
-  const joined = Array.isArray(raw) ? raw.join(',') : raw;
-  if (typeof joined === 'string') {
-    const parts = joined.split(',').map((s) => s.trim()).filter(Boolean);
-    if (parts.length > 0) return parts[parts.length - 1];
-  }
-  return req.socket?.remoteAddress ?? 'unknown';
+/** -- ClaudeCode 2026-11-28 (H1 review): the caller's address is req.ip with trust proxy TRUE (server-http.ts)
+ *  — the LEFT-most forwarded entry, the only one a live test proved Railway's edge controls. */
+export function clientAddress(req: Pick<Request, 'ip' | 'socket'>): string {
+  return req.ip ?? req.socket?.remoteAddress ?? 'unknown';
 }
 
 function audList(claims: Record<string, unknown>): string[] | null {
@@ -44,9 +39,10 @@ function audList(claims: Record<string, unknown>): string[] | null {
   return null;
 }
 
-const clip = (v: unknown, n = 120): string | null => (typeof v === 'string' && v.length > 0 ? v.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, n) : null);
+// Control characters, plus U+2028/U+2029 (line and paragraph separators), are removed.
+const clip = (v: unknown, n = 120): string | null => (typeof v === 'string' && v.length > 0 ? v.replace(/[\u0000-\u001f\u007f\u2028\u2029]/g, '').slice(0, n) : null);
 
-/** The facts recorded for an accepted token. No token, no email, no tenant id. */
+/** The facts recorded for a token. No token, no email, no user id, no tenant id. */
 export function tokenFacts(claims: Record<string, unknown>): Record<string, unknown> {
   const aud = audList(claims);
   return {
@@ -58,25 +54,18 @@ export function tokenFacts(claims: Record<string, unknown>): Record<string, unkn
   };
 }
 
-/** One structured line per accepted token. */
-export function recordAcceptedToken(where: 'mcp' | 'registrations_api', claims: Record<string, unknown>, req: Pick<Request, 'headers' | 'socket'>): void {
-  console.log(JSON.stringify({
-    event: 'connect_token_accepted',
-    where,
-    ...tokenFacts(claims),
-    would_refuse: wouldRefuse(claims), // what CONNECT_TOKEN_STRICT=on would do with this token
-    ua: clip(req.headers['user-agent'], 160),
-    client_addr: clip(clientAddress(req), 64),
-  }));
-}
-
 /** Why strict mode would refuse this token, or null. Always computed (so the log can say it). */
 export function wouldRefuse(claims: Record<string, unknown>): string | null {
   if (claims.typ === 'refresh') return 'refresh_token';
+  if (Object.prototype.hasOwnProperty.call(claims, 'purpose')) return 'purpose_token'; // -- H1 review: its own rule
+  const ok = acceptedAudiences();
   const aud = audList(claims);
   if (aud) {
-    const ok = acceptedAudiences();
     if (aud.length === 0 || aud.some((a) => !ok.has(a))) return 'audience';
+  } else {
+    // -- H1 review: no audience → the token's own app must be an accepted one.
+    const app = typeof claims.app_id === 'string' ? claims.app_id.toLowerCase() : '';
+    if (!ok.has(app)) return 'app_id';
   }
   return null;
 }
@@ -84,4 +73,38 @@ export function wouldRefuse(claims: Record<string, unknown>): string | null {
 /** Refuse only when the switch is on. */
 export function refusalReason(claims: Record<string, unknown>): string | null {
   return strictTokens() ? wouldRefuse(claims) : null;
+}
+
+// -- ClaudeCode 2026-11-28 (H1 review): FOLDED log. The first line of each token kind (where + facts +
+// would_refuse + outcome) per 10 minutes, carrying how many were seen since the last line of that kind.
+export const TOKEN_LOG_FOLD_MS = 10 * 60 * 1000;
+const folded = new Map<string, { last: number; since: number }>();
+/** Tests only. */
+export function __resetTokenLogForTests(): void { folded.clear(); }
+
+function foldedLine(event: string, where: string, claims: Record<string, unknown>, req: Pick<Request, 'headers' | 'ip' | 'socket'>, extra: Record<string, unknown>): void {
+  const facts = tokenFacts(claims);
+  const key = JSON.stringify([event, where, facts, extra]);
+  const now = Date.now();
+  const hit = folded.get(key) ?? { last: 0, since: 0 };
+  hit.since += 1;
+  if (now - hit.last < TOKEN_LOG_FOLD_MS) { folded.set(key, hit); return; }
+  if (folded.size > 2000) folded.clear();
+  console.log(JSON.stringify({
+    event, where, ...facts, ...extra,
+    count: hit.since,
+    ua: clip(req.headers['user-agent'], 160),
+    client_addr: clip(clientAddress(req), 64),
+  }));
+  folded.set(key, { last: now, since: 0 });
+}
+
+/** Record the token and decide: returns the refusal reason (strict mode only) or null. A refused token
+ *  is logged as connect_token_refused, never as accepted. */
+export function gateToken(where: 'mcp' | 'registrations_api', claims: Record<string, unknown>, req: Pick<Request, 'headers' | 'ip' | 'socket'>): string | null {
+  const would = wouldRefuse(claims);
+  const why = strictTokens() ? would : null;
+  if (why) foldedLine('connect_token_refused', where, claims, req, { reason: why });
+  else foldedLine('connect_token_accepted', where, claims, req, { would_refuse: would });
+  return why;
 }
