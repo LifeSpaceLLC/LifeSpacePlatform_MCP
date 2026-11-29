@@ -65,7 +65,7 @@ export const tools: ToolDef[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        runner_id: { type: 'string', description: "Stable runner name (e.g. 'claude-session-greg-1'). Reuse it for heartbeat/complete." },
+        runner_id: { type: 'string', description: "Stable runner name (e.g. 'claude-session-1'). Reuse it for heartbeat/complete." },
         session_id: { type: 'string', description: 'Optional resume handle (Claude session id).' },
       },
       required: ['runner_id'],

@@ -87,8 +87,8 @@ export function seesAllModules(claims: CallerClaims): boolean {
 // answerable. lsp_trust_whoami lives in the `trust` module, which is admin-only,
 // so a role=user connector could hold 12 granted modules and still have no way to
 // state the tenant it is scoped to. That is exactly the question the multi-tenant
-// picker bug made people ask ("did I connect to Coach Simple or Curriculum
-// Rebuild?"), and the answer must not depend on a module grant. It reads the
+// picker bug made people ask ("did I connect to the parent tenant or its child
+// tenant?"), and the answer must not depend on a module grant. It reads the
 // caller's own token and returns nothing that is not already the caller's — no
 // tenant data crosses a boundary by exposing it.
 export const ALWAYS_EXPOSED_TOOLS = new Set<string>(['lsp_trust_whoami']);

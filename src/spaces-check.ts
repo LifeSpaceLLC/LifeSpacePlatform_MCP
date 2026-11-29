@@ -120,7 +120,7 @@ const cases: Array<[string, Record<string, unknown>, string, string, unknown]> =
   ['lsp_spaces_refresh', { scope: 'all' }, 'POST', '/v1/connections/refresh', { scope: 'all' }],
   ['lsp_spaces_refresh', { scope: 'one', space: S }, 'POST', '/v1/connections/refresh', { scope: 'one', spaces: [S] }],
   // -- ClaudeCode 2026-11-13 (add a Space):
-  ['lsp_spaces_space_add', { name: 'ZZ-FIXTURE Ari' }, 'POST', '/v1/spaces', { name: 'ZZ-FIXTURE Ari' }],
+  ['lsp_spaces_space_add', { name: 'ZZ-FIXTURE Space' }, 'POST', '/v1/spaces', { name: 'ZZ-FIXTURE Space' }],
   ['lsp_spaces_space_rename', { space_id: S, name: 'ZZ-FIXTURE Home' }, 'PATCH', `/v1/spaces/${S}`, { name: 'ZZ-FIXTURE Home' }],
   // -- ClaudeCode 2026-11-13 (topics):
   ['lsp_spaces_topics_list', { space_id: S }, 'GET', `/v1/spaces/${S}/topics`, undefined],

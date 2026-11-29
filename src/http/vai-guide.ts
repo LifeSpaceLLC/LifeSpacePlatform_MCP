@@ -13,7 +13,7 @@ export const VAI_LSP_GUIDE_MD = "# VAI \u00d7 LifeSpace tools \u2014 operating g
 export const VAI_GUIDE_FILENAME = 'vai-lsp-guide.md';
 
 // -- ClaudeCode 2026-10-22: the start page used to hand EVERY registration the VAI
-// guide above, so a 5050WOB folder was told to "set up my VAI workspace". The
+// guide above, so another customer's folder was told to "set up my VAI workspace". The
 // guide is now chosen by the registration's tenant: VAI keeps its own; everyone
 // else gets this tenant-neutral guide with the tenant name filled in.
 export const LSP_GUIDE_FILENAME = 'lsp-guide.md';

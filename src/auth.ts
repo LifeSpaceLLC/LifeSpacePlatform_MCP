@@ -55,7 +55,7 @@ export function isTokenMode(): boolean {
 // NEVER refreshes. If its token expires mid-run it just fails that call cleanly;
 // the worker refreshes and the NEXT run gets a fresh token. This kills the
 // multi-process rotation race that cross-stomped the store (session drift
-// 542330f7→8d43ee3f, 2026-07-11). See [[reference_electron_worker_runtime_gotchas]].
+// between two tenants, 2026-07-11). See [[reference_electron_worker_runtime_gotchas]].
 export function noRefreshMode(): boolean {
   return process.env.LSP_NO_REFRESH === '1';
 }

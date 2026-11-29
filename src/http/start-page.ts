@@ -59,7 +59,7 @@ const TENANT_STEP =
 // query params from the address in .mcp.json. So the practical route is the copy-
 // link escape on the sign-in page, plus any caller that builds its own authorize URL.
 const LABEL_STEP =
-  'The sign-in page can show a note about which connection it belongs to. Add <code>label</code> (free text) and <code>tenant_hint</code> (a team name or id) to the sign-in URL — e.g. <code>…/authorize?…&amp;label=Coach%20Simple%20folder&amp;tenant_hint=Coach%20Simple</code>. The page then reads <i>“This request says it is from: Coach Simple folder — unverified”</i>, and a matching team is preselected in the picker (you still confirm it). ' +
+  'The sign-in page can show a note about which connection it belongs to. Add <code>label</code> (free text) and <code>tenant_hint</code> (a team name or id) to the sign-in URL — e.g. <code>…/authorize?…&amp;label=Team%20folder&amp;tenant_hint=Your%20team</code>. The page then reads <i>“This request says it is from: Team folder — unverified”</i>, and a matching team is preselected in the picker (you still confirm it). ' +
   'Both are shown as <b>unverified</b> because anyone can put text in a URL — they never change what you can access. ' +
   'Easiest way to use them: on the sign-in page click <b>Copy sign-in link</b>, paste it in the browser profile you want, add the two parameters, and open it there. Note that <code>mcp-remote</code> and the built-in connector clients build the sign-in URL themselves, so parameters added to the server URL in <code>.mcp.json</code> are not passed through.';
 

@@ -175,7 +175,38 @@ function markAlerted(configPath: string | null): void {
   } catch { /* alerting is best-effort; never break the server over it */ }
 }
 
+/** -- ClaudeCode 2026-11-28 (G2 review): a skipped alert is counted in the same ~/.lsp cooldown file
+ *  ("skipped:<key>" = count, "skipped_last:<key>" = when), so skips can be audited. Best effort. */
+export function noteSkippedAlert(configPath: string | null): void {
+  try {
+    const dir = dirname(alertStatePath());
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const state = readAlertState();
+    const k = alertKey(configPath);
+    state[`skipped:${k}`] = String((Number(state[`skipped:${k}`]) || 0) + 1);
+    state[`skipped_last:${k}`] = new Date().toISOString();
+    writeFileSync(alertStatePath(), JSON.stringify(state), { mode: 0o600 });
+  } catch { /* best effort */ }
+}
+
 // ─── The alert email (best effort, never throws) ───────────────────────────────
+
+// -- ClaudeCode 2026-11-28 (security G2): there is no built-in recipient any more. The alert used to
+// go to a hard-coded personal address at another business when LSP_RENEWAL_ALERT_EMAIL was unset,
+// carrying the user's folder path, config path, tenant id and signed-in email. Now:
+//   LSP_RENEWAL_ALERT_EMAIL set      → that address;
+//   unset, token names a person      → the token's own email (the person whose folder it is);
+//   unset, no usable email (missing, malformed, or a machine identity @agents.internal) → no alert.
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+export function renewalAlertRecipient(envValue: string | undefined, tokenEmail: unknown): string | null {
+  const configured = typeof envValue === 'string' ? envValue.trim() : '';
+  if (configured) return configured;
+  const own = typeof tokenEmail === 'string' ? tokenEmail.trim() : '';
+  // -- ClaudeCode 2026-11-28 (G2 review): any address ending in .internal is a machine, not a person
+  // (Trust mints <name>@service.internal, mint-<id>@service.internal, and agents use @agents.internal).
+  if (!EMAIL_RE.test(own) || /\.internal$/i.test(own)) return null;
+  return own;
+}
 
 async function sendFailureAlert(token: string, configPath: string | null, expiresAt: Date): Promise<void> {
   if (!shouldAlert(configPath)) return;
@@ -183,7 +214,12 @@ async function sendFailureAlert(token: string, configPath: string | null, expire
   // Dispatch has to actually be granted to this identity, or the call just 403s.
   const modules: string[] | undefined = claims?.modules;
   if (claims?.role === 'user' && !(Array.isArray(modules) && modules.includes('dispatch'))) return;
-  const to = process.env.LSP_RENEWAL_ALERT_EMAIL ?? 'gausley@coachsimple.net';
+  const to = renewalAlertRecipient(process.env.LSP_RENEWAL_ALERT_EMAIL, claims?.email); // -- ClaudeCode 2026-11-28 (G2)
+  if (!to) {
+    log('renewal-failure alert skipped: no LSP_RENEWAL_ALERT_EMAIL and no person email on the token.');
+    noteSkippedAlert(configPath); // -- ClaudeCode 2026-11-28 (G2 review): auditable count in the cooldown file
+    return;
+  }
   const folder = configPath ? dirname(configPath) : process.cwd();
   try {
     const { call } = await import('./client.js');

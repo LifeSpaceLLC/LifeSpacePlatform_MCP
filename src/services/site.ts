@@ -19,7 +19,8 @@
 import type { ToolDef, ToolHandler } from '../types.js';
 import { call, okText } from '../client.js';
 
-const CONFIG_CS_EXAMPLE = `{"cs":{"brandkey":"coach_simple","domains":["coachsimple.com","coachsimple.net","coachsimple.ai"],"prod_domains":["coachsimple.com","coachsimple.net"],"sandbox_domains":["coachsimple.ai"],"prod_url":"https://coachsimple.com","sandbox_url":"https://coachsimple.ai","contract_base":"http://localhost:4500","render_prefix":"/proxy","env_rule":"com/net = prod, ai = sandbox"}}`;
+// -- ClaudeCode 2026-11-28 (security G3): generic example values (was a real brand's config and domains).
+const CONFIG_CS_EXAMPLE = `{"cs":{"brandkey":"example_brand","domains":["example.com","example.net","example.org"],"prod_domains":["example.com","example.net"],"sandbox_domains":["example.org"],"prod_url":"https://example.com","sandbox_url":"https://example.org","contract_base":"http://localhost:4500","render_prefix":"/proxy","env_rule":"com/net = prod, org = sandbox"}}`;
 
 export const tools: ToolDef[] = [
   {
@@ -47,7 +48,7 @@ export const tools: ToolDef[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        slug: { type: 'string', description: 'Site slug, e.g. "coach_simple". Preferred.' },
+        slug: { type: 'string', description: 'Site slug, e.g. "example_brand". Preferred.' },
         site_id: { type: 'string', description: 'Site uuid. Use only if you have it.' },
       },
     },
@@ -56,9 +57,9 @@ export const tools: ToolDef[] = [
     name: 'lsp_site_create',
     description:
       "Register a NEW site. A Site record is a web surface the platform can inspect, annotate (pin comments on a live page) and edit — it pairs a URL with its own isolated credentials in Keys.\n\n" +
-      "COACH SIMPLE CONVENTION (Greg's ruling, 2026-07-24) — ONE SITE PER BRAND. slug = the brandkey, environment = 'prod'. Reason, in Greg's words: we are ALWAYS updating PRODUCTION — we mark up prod, do the work on sandbox to test, then push to PROD; we don't treat sandbox as another live site. Sandbox is a workshop stage carried INSIDE `config.cs` (prod_url / sandbox_url / prod_domains / sandbox_domains), NEVER a second site row. Do not create a '<brand>-sandbox' or '<brand>-staging' row for a Coach Simple brand.\n\n" +
-      "WARNING — creating brand sites is Greg-gated. Do NOT create sites speculatively, in bulk, or 'to be safe'. Create only a site a human has explicitly named. If you are unsure whether the brand should exist, call lsp_site_list and ask.\n\n" +
-      'Example config for a Coach Simple brand: ' + CONFIG_CS_EXAMPLE + '\n\n' +
+      "ONE SITE PER BRAND (platform rule, 2026-07-24; for site_type 'coach_simple'). slug = the brandkey, environment = 'prod'. Reason: we are ALWAYS updating PRODUCTION — we mark up prod, do the work on sandbox to test, then push to PROD; we don't treat sandbox as another live site. Sandbox is a workshop stage carried INSIDE `config.cs` (prod_url / sandbox_url / prod_domains / sandbox_domains), NEVER a second site row. Do not create a '<brand>-sandbox' or '<brand>-staging' row for a coach_simple site.\n\n" +
+      "WARNING — creating brand sites is owner-gated. Do NOT create sites speculatively, in bulk, or 'to be safe'. Create only a site a human has explicitly named. If you are unsure whether the brand should exist, call lsp_site_list and ask.\n\n" +
+      'Example config for a coach_simple site: ' + CONFIG_CS_EXAMPLE + '\n\n' +
       'project_id is required — call lsp_site_projects to find it. slug must be unique within the tenant (duplicate = 409).',
     inputSchema: {
       type: 'object',
@@ -70,28 +71,28 @@ export const tools: ToolDef[] = [
         slug: {
           type: 'string',
           description:
-            'URL-safe identifier, unique within the tenant. For a Coach Simple brand this is the brandkey (e.g. "coach_simple").',
+            'URL-safe identifier, unique within the tenant. For a coach_simple site this is the brandkey (e.g. "example_brand").',
         },
         environment: {
           type: 'string',
           enum: ['local', 'staging', 'prod'],
           description:
-            "Which environment this row IS. DB CHECK-constrained to these three. Coach Simple brands are always 'prod' — sandbox lives in config.cs, not in its own row.",
+            "Which environment this row IS. DB CHECK-constrained to these three. coach_simple sites are always 'prod' — sandbox lives in config.cs, not in its own row.",
         },
-        display_name: { type: 'string', description: 'Human label shown in the UI, e.g. "Coach Simple".' },
+        display_name: { type: 'string', description: 'Human label shown in the UI, e.g. "Example Brand".' },
         site_url: {
           type: 'string',
-          description: 'Base URL the platform renders/inspects, e.g. "https://coachsimple.com".',
+          description: 'Base URL the platform renders/inspects, e.g. "https://example.com".',
         },
         site_type: {
           type: 'string',
           enum: ['wordpress', 'html', 'other', 'coach_simple', 'video'],
-          description: "Which adapter drives this site. Coach Simple brands use 'coach_simple'.",
+          description: "Which adapter drives this site. Sites of that product use 'coach_simple'.",
         },
         config: {
           type: 'object',
           description:
-            'Free-form JSON settings for the adapter. Coach Simple brands carry the workshop stages under `cs` — example: ' +
+            'Free-form JSON settings for the adapter. coach_simple sites carry the workshop stages under `cs` — example: ' +
             CONFIG_CS_EXAMPLE,
         },
         keys_credential_label: {
@@ -108,7 +109,7 @@ export const tools: ToolDef[] = [
     description:
       "Update an existing site. Identify it by `slug` (preferred) or `site_id`. Only the fields you pass change.\n\n" +
       'CONFIG IS MERGED, NOT REPLACED. The Site API replaces `config` wholesale, which would silently wipe every key you did not send — so this tool reads the site first and DEEP-MERGES your partial `config` into the current one before writing. Nested objects merge key-by-key; arrays are replaced whole (send the full array you want). Pass `config_replace: true` only when you deliberately want the old config discarded.\n\n' +
-      "Remember the Coach Simple convention: a brand has ONE prod row — change a sandbox URL by updating `config.cs.sandbox_url`, never by adding a second site.",
+      "Remember the one-site-per-brand rule: a brand has ONE prod row — change a sandbox URL by updating `config.cs.sandbox_url`, never by adding a second site.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -122,7 +123,7 @@ export const tools: ToolDef[] = [
         config: {
           type: 'object',
           description:
-            'Partial config. Deep-merged into the current config by this tool, so sibling keys survive. Example: {"cs":{"sandbox_url":"https://coachsimple.ai"}} changes only that one key.',
+            'Partial config. Deep-merged into the current config by this tool, so sibling keys survive. Example: {"cs":{"sandbox_url":"https://example.org"}} changes only that one key.',
         },
         config_replace: {
           type: 'boolean',

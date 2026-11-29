@@ -1,5 +1,5 @@
 // -- ClaudeCode: Promote MCP tools — Meta ad campaign cloner.
-// All clones land in Meta as PAUSED — Greg flips them ACTIVE manually as the
+// All clones land in Meta as PAUSED — the account owner flips them ACTIVE manually as the
 // spend-governance gate (Phase 2 spending governance hooks not yet wired).
 import type { ToolDef, ToolHandler } from '../types.js';
 import { call, okText } from '../client.js';
@@ -85,7 +85,7 @@ export const tools: ToolDef[] = [
   },
   {
     name: 'lsp_promote_clone_execute',
-    description: "Push a 'ready' clone-run to Meta. Creates the campaign + adsets + creatives + ads, ALL in PAUSED state. Transitions to 'executed'. Greg flips PAUSED → ACTIVE manually in Meta Ads Manager.",
+    description: "Push a 'ready' clone-run to Meta. Creates the campaign + adsets + creatives + ads, ALL in PAUSED state. Transitions to 'executed'. The account owner flips PAUSED → ACTIVE manually in Meta Ads Manager.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -138,7 +138,7 @@ export const tools: ToolDef[] = [
   },
   {
     name: 'lsp_promote_clone_prompt',
-    description: "Generate a Claude-Code paste-ready prompt for working on a clone-run. Use when Greg wants to hand a clone-run to a fresh Claude session for adjustments.",
+    description: "Generate a Claude-Code paste-ready prompt for working on a clone-run. Use when the operator wants to hand a clone-run to a fresh Claude session for adjustments.",
     inputSchema: {
       type: 'object',
       properties: {
