@@ -63,7 +63,7 @@ test('switch ON: refresh, purpose, foreign/empty audience and (no audience) fore
 });
 
 test('control characters and U+2028/U+2029 are stripped', () => {
-  assert.equal(tokenFacts({ role: 'x\u0000y z ' }).role, 'xyz');
+  assert.equal(tokenFacts({ role: 'x\u0000y\u2028z\u2029' }).role, 'xyz');
 });
 
 test('both /mcp routes and the registrations API run the gate', () => {
