@@ -19,9 +19,9 @@
 //   reach Keys and Dispatch. Lines and alert-explain results go back QUOTED, the same way Spaces quotes
 //   mail: one plain line, the other fields as JSON, then the data between fixed marker lines, with any
 //   copy of a marker inside neutralised (Spaces' neutraliseMarkers + the LOG LINES markers).
-// - Size: each field is cut (path 300, host 255, ua 200, other text 300; "…[cut]" when cut), lines
+// - Size: each field is cut (path 300, host 255, ua 200, other text 300; "...[cut]" when cut), lines
 //   at most 300 per call, and at most RESULT_BUDGET_BYTES of line data per result; past that the
-//   result stops early and says where to resume.
+//   result stops early; a cut lines result re-asks with limit=k for an exact next_cursor (03:20 PM).
 import { isIP } from 'node:net';
 import type { ToolDef, ToolHandler } from '../types.js';
 import { call, okText } from '../client.js';
@@ -34,7 +34,8 @@ export const MONITOR_NOT_FOUND =
 export const LINES_MAX = 300;
 /** Most bytes (UTF-8 of the JSON) of line data in one result. */
 export const RESULT_BUDGET_BYTES = 200_000;
-export const CUT = '…[cut]';
+// ClaudeCode 2026-12-02 03:20 PM PDT: ASCII, so the look-alike fold (NFKC) leaves it as is.
+export const CUT = '...[cut]';
 const FIELD_MAX: Record<string, number> = { path: 300, host: 255, ua: 200 };
 const OTHER_TEXT_MAX = 300;
 
@@ -154,22 +155,40 @@ export function cutFields(v: unknown, key = ''): unknown {
 }
 
 /** Lines cut field by field, kept in order until RESULT_BUDGET_BYTES; the rest left out. */
-export function budgetLines(raw: unknown): { lines: unknown[]; leftOut: number; firstLeftOut?: unknown } {
+export function budgetLines(raw: unknown): { lines: unknown[]; leftOut: number } {
   const all = Array.isArray(raw) ? raw : [];
   const lines: unknown[] = [];
   let used = 0;
   for (let i = 0; i < all.length; i++) {
     const line = cutFields(all[i]);
     const size = Buffer.byteLength(JSON.stringify(line), 'utf8') + 2;
-    if (used + size > RESULT_BUDGET_BYTES) return { lines, leftOut: all.length - i, firstLeftOut: line };
+    if (used + size > RESULT_BUDGET_BYTES) return { lines, leftOut: all.length - i };
     used += size;
     lines.push(line);
   }
   return { lines, leftOut: 0 };
 }
 
+// ClaudeCode 2026-12-02 03:20 PM PDT (PR 67 delta review LOW): fold Unicode look-alikes first, so a
+// disguised marker (zero-width characters inside it, full-width or other angle-bracket look-alikes,
+// full-width letters) cannot survive the marker replacement.
+const ZERO_WIDTH = /[\u200B-\u200D\u2060\uFEFF]/g;
+const LOOK_ALIKE: Record<string, string> = {
+  '\u2039': '<', '\u203A': '>', '\u2329': '<', '\u232A': '>', '\u27E8': '<', '\u27E9': '>',
+  '\u276E': '<', '\u276F': '>', '\u3008': '<', '\u3009': '>', '\u02C2': '<', '\u02C3': '>',
+  '\u1438': '<', '\u1433': '>', '\u2264': '<', '\u2265': '>',
+};
+export function foldLookAlikes(text: string): string {
+  // NFKC maps full-width ＜＞ (U+FF1C/U+FF1E), small ﹤﹥ (U+FE64/U+FE65) and full-width letters to ASCII.
+  return text
+    .replace(ZERO_WIDTH, '')
+    .normalize('NFKC')
+    .replace(ZERO_WIDTH, '')
+    .replace(/[\u2039\u203A\u2329\u232A\u27E8\u27E9\u276E\u276F\u3008\u3009\u02C2\u02C3\u1438\u1433\u2264\u2265]/g, (c) => LOOK_ALIKE[c]);
+}
+
 export function neutraliseLogMarkers(text: string): string {
-  return neutraliseMarkers(text)
+  return neutraliseMarkers(foldLookAlikes(text))
     .replace(/<<<\s*LOG\s+LINES/gi, '[marker removed]')
     .replace(/LOG\s+LINES\s*>>>/gi, '[marker removed]');
 }
@@ -247,7 +266,7 @@ export const tools: ToolDef[] = [
   {
     name: 'lsp_monitor_lines',
     description:
-      `Pull the stored log lines of one source for analysis (masked: time, method, host, path, status, address, user agent, size). from and to are required and at most 24 hours apart. At most ${LINES_MAX} rows per call (default 200); long fields are cut and end in "${CUT}". One result holds at most about 200 KB of lines: if more came back, it stops early, says how many were left out and gives resume_from (call again with from = resume_from). Otherwise pass next_cursor back as cursor for the next page. Every pull is recorded and shows in that source's daily message. 30 pulls a minute. Read only. Operator only.` +
+      `Pull the stored log lines of one source for analysis (masked: time, method, host, path, status, address, user agent, size). from and to are required and at most 24 hours apart. At most ${LINES_MAX} rows per call (default 200); long fields are cut and end in "${CUT}". One result holds at most about 200 KB of lines: if more came back, it stops early and says how many were left for the next page; that costs one extra request (it counts toward the 30 a minute and is one more recorded read). Pass next_cursor back as cursor for the next page. Every pull is recorded and shows in that source's daily message. 30 pulls a minute. Read only. Operator only.` +
       STRANGERS,
     inputSchema: {
       type: 'object',
@@ -340,16 +359,23 @@ export const handlers: Record<string, ToolHandler> = {
     const r = ((await monitorGet(withQuery(sourcePath(id, '/lines'), q))) ?? {}) as Record<string, unknown>;
     const { lines: raw, next_cursor, ...rest } = r;
     const b = budgetLines(raw);
-    const firstTs = (b.firstLeftOut as { ts?: unknown } | undefined)?.ts;
+    // ClaudeCode 2026-12-02 03:20 PM PDT (PR 67 delta review MEDIUM): cut at row k by the size budget →
+    // ONE more GET with the same params and cursor but limit=k. That page ends exactly at row k, so its
+    // next_cursor resumes at row k+1 with no repeats and no skips (a time-based resume looped forever
+    // when more lines than fit shared one millisecond). Costs one more pull (30/min) and one more recorded read.
+    let next: unknown = next_cursor ?? null;
+    if (b.leftOut) {
+      if (!b.lines.length) throw new Error('Monitor: one log line is larger than the result limit; nothing could be returned.');
+      const again = ((await monitorGet(withQuery(sourcePath(id, '/lines'), { ...q, limit: String(b.lines.length) }))) ?? {}) as Record<string, unknown>;
+      next = again.next_cursor ?? null;
+    }
     const head: Record<string, unknown> = {
       ...rest,
       rows: b.lines.length,
       left_out: b.leftOut,
-      // Cut short by the size budget: Monitor's cursor would skip the left-out rows, so resume by time.
-      next_cursor: b.leftOut ? null : next_cursor ?? null,
-      resume_from: b.leftOut && typeof firstTs === 'string' ? firstTs : null,
+      next_cursor: next,
       note: b.leftOut
-        ? `Stopped at the ${RESULT_BUDGET_BYTES / 1000} KB result limit: ${b.leftOut} line(s) left out. Call again with from = resume_from (a few lines in that same millisecond may repeat).`
+        ? `Stopped at the ${RESULT_BUDGET_BYTES / 1000} KB result limit: ${b.leftOut} line(s) left for the next page. Pass next_cursor as cursor to go on.`
         : null,
     };
     return quoteLog(head, b.lines);

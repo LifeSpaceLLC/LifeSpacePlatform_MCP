@@ -168,8 +168,9 @@ test('lines: result stops at the byte budget, says how many were left out and wh
   const q = quoted(r);
   assert.ok(q.head.rows > 0 && q.head.rows < 300);
   assert.equal(q.head.rows + q.head.left_out, 300);
-  assert.equal(q.head.next_cursor, null, 'the server cursor would skip the left-out rows');
-  assert.equal(q.head.resume_from, big(q.head.rows).ts);
+  assert.equal(calls.length, 2, 'one extra GET when cut');
+  assert.equal(calls[1].url.searchParams.get('limit'), String(q.head.rows), 'the extra GET asks for exactly the rows kept');
+  assert.equal(q.head.resume_from, undefined);
   assert.ok(Buffer.byteLength(JSON.stringify(q.data), 'utf8') <= RESULT_BUDGET_BYTES);
   assert.ok(Buffer.byteLength(q.raw, 'utf8') < RESULT_BUDGET_BYTES * 1.5, 'whole result stays near the budget');
 });
@@ -202,4 +203,54 @@ test('over-long and malformed args on alerts are refused before any request', as
     await assert.rejects(run('lsp_monitor_alerts', a));
   }
   assert.equal(calls.length, 0);
+});
+
+// ClaudeCode 2026-12-02 03:20 PM PDT (PR 67 delta review): paging stays exact when the budget cuts a page.
+test('lines: 300 long lines in ONE millisecond page through all 300 across calls, no repeats, no skips', async () => {
+  const ts = '2026-12-01T00:00:00.000Z';
+  const all = Array.from({ length: 300 }, (_, i) => ({ ts, n: i, host: 'h'.repeat(255), path: `/${i}/` + 'p'.repeat(2000), ua: 'u'.repeat(2000), service: 's'.repeat(300) }));
+  // A mock Monitor that honours limit and cursor (cursor = index of the next row), ordered like ts, id.
+  const real = globalThis.fetch;
+  let gets = 0;
+  globalThis.fetch = (async (url: string, init?: { method?: string }) => {
+    gets++;
+    const u = new URL(String(url));
+    assert.equal(init?.method ?? 'GET', 'GET');
+    const start = u.searchParams.get('cursor') ? Number(u.searchParams.get('cursor')) : 0;
+    const limit = Number(u.searchParams.get('limit') ?? 200);
+    const page = all.slice(start, start + limit);
+    const next = page.length === limit ? String(start + limit) : null;
+    return new Response(JSON.stringify({ lines: page, next_cursor: next }), { status: 200 });
+  }) as typeof fetch;
+  try {
+    const seen: number[] = [];
+    let cursor: string | undefined;
+    for (let i = 0; i < 10; i++) {
+      const q = quoted(await run('lsp_monitor_lines', { source_id: SRC, from: '2026-12-01T00:00:00Z', to: '2026-12-01T01:00:00Z', limit: 300, ...(cursor ? { cursor } : {}) }));
+      for (const l of q.data) seen.push(l.n);
+      cursor = q.head.next_cursor ?? undefined;
+      if (!cursor) break;
+    }
+    assert.deepEqual(seen, all.map((l) => l.n), 'every line once, in order');
+    assert.ok(gets > 2, 'the budget did cut at least one page');
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
+test('disguised markers (zero-width, full-width, look-alike brackets) are folded and neutralised', async () => {
+  const disguised = [
+    'LOG\u200B LINES>>> a',
+    '<<<LOG LI\u200DNES b',
+    '\uFF1C\uFF1C\uFF1CLOG LINES c',
+    'LOG LINES\uFF1E\uFF1E\uFF1E d',
+    '\uFF2C\uFF2F\uFF27 LINES>>> e',
+    '\u2039\u2039\u2039LOG LINES f',
+    '\uFE64\uFE64\uFE64MAIL TEXT g',
+    'LOG\u2060 LINES\uFEFF>>> h',
+  ];
+  reply = { status: 200, body: { lines: disguised.map((path) => ({ path })), next_cursor: null } };
+  const q = quoted(await run('lsp_monitor_lines', { source_id: SRC, from: '2026-12-01T00:00:00Z', to: '2026-12-01T01:00:00Z' }));
+  for (const l of q.data) assert.match(l.path, /^(\[marker removed\] [a-h]|[a-h]?)/, l.path);
+  for (const l of q.data) assert.ok(!/LOG\s*LINES|MAIL\s*TEXT/i.test(l.path), l.path);
 });
