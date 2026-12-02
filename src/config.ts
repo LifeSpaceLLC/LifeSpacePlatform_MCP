@@ -32,8 +32,10 @@ export type ServiceId =
 
 export interface ServiceConfig {
   url: string;
-  /** Env var name for personal-mode admin API key (read from {Service}/.env). */
-  personalEnvVar: string;
+  /** Env var name for personal-mode admin API key (read from {Service}/.env).
+   *  ClaudeCode 2026-12-02 03:03 PM PDT: optional — a service with none (Monitor) takes only a
+   *  Trust JWT (Connect request bearer or LSP_TOKEN), never an admin key. */
+  personalEnvVar?: string;
   /** Directory name within the LifeSpacePlatform repo (for reading .env). */
   repoDir: string;
   /** Whether this service is currently deployed. Scaffolded-only services are flagged. */
@@ -188,10 +190,10 @@ export const SERVICES: Record<ServiceId, ServiceConfig> = {
   // ClaudeCode 2026-12-02: Monitor — log watch for platform and customer servers. Read-only tools
   // (lsp_monitor_*). Every /v1 route takes only a root operator's Trust JWT; anyone else gets a
   // plain 404. Address monitor.lifespace.com per the Monitor docs (shipper + intake contract);
-  // override via LSP_MONITOR_URL.
+  // override via LSP_MONITOR_URL. No personalEnvVar (PR 67 review): Monitor refuses non-JWT
+  // bearers, so there is no admin-key path to it.
   monitor: {
     url: process.env.LSP_MONITOR_URL ?? 'https://monitor.lifespace.com',
-    personalEnvVar: 'MONITOR_ADMIN_API_KEY',
     repoDir: 'Monitor',
     deployed: true,
   },
@@ -250,6 +252,10 @@ export function authFor(service: ServiceId): string {
   // LSP_TOKEN). currentBearer() never returns null while LSP_TOKEN is set.
   if (process.env.LSP_TOKEN) return currentBearer() ?? process.env.LSP_TOKEN;
   const cfg = SERVICES[service];
+  // ClaudeCode 2026-12-02 03:03 PM PDT: a JWT-only service (no personalEnvVar) has no key fallback.
+  if (!cfg.personalEnvVar) {
+    throw new Error(`No auth available for ${service}. It takes only a sign-in token (LSP_TOKEN, or LifeSpace Connect).`);
+  }
   const prefixed = process.env[`LSP_${cfg.personalEnvVar}`];
   if (prefixed) return prefixed;
   const direct = process.env[cfg.personalEnvVar];
