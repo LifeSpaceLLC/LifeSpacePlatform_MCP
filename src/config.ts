@@ -26,7 +26,9 @@ export type ServiceId =
   | 'tickets'
   | 'site'
   // -- ClaudeCode 2026-11-12 03:14 PM PST: Spaces (Chief of Staff) module.
-  | 'spaces';
+  | 'spaces'
+  // ClaudeCode 2026-12-02: Monitor (operator log pull, read only).
+  | 'monitor';
 
 export interface ServiceConfig {
   url: string;
@@ -181,6 +183,16 @@ export const SERVICES: Record<ServiceId, ServiceConfig> = {
     url: process.env.LSP_SPACES_URL ?? 'https://spaces.lifespace.com',
     personalEnvVar: 'SPACES_ADMIN_API_KEY',
     repoDir: 'Spaces',
+    deployed: true,
+  },
+  // ClaudeCode 2026-12-02: Monitor — log watch for platform and customer servers. Read-only tools
+  // (lsp_monitor_*). Every /v1 route takes only a root operator's Trust JWT; anyone else gets a
+  // plain 404. Address monitor.lifespace.com per the Monitor docs (shipper + intake contract);
+  // override via LSP_MONITOR_URL.
+  monitor: {
+    url: process.env.LSP_MONITOR_URL ?? 'https://monitor.lifespace.com',
+    personalEnvVar: 'MONITOR_ADMIN_API_KEY',
+    repoDir: 'Monitor',
     deployed: true,
   },
 };
