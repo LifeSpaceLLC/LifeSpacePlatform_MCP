@@ -146,21 +146,24 @@ function cutText(key: string, v: string): string {
   return v.length > max ? v.slice(0, max) + CUT : v;
 }
 
-/** Every text value of a line (or an alert) cut to its limit; nested values too. */
-export function cutFields(v: unknown, key = ''): unknown {
-  if (typeof v === 'string') return cutText(key, v);
-  if (Array.isArray(v)) return v.map((x) => cutFields(x, key));
-  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, cutFields(x, k)]));
+/** Every text value of a line (or an alert), nested values too: look-alikes folded and markers
+ *  neutralised on the STRING VALUE, then cut to its limit. ClaudeCode 2026-12-02 03:25 PM PDT (PR 67
+ *  review): this runs before JSON.stringify, so JSON escapes whatever the fold produces (a full-width
+ *  quote folds to a real " inside the string, never a forged field). The stringified text is never folded. */
+export function cleanFields(v: unknown, key = ''): unknown {
+  if (typeof v === 'string') return cutText(key, neutraliseLogMarkers(v));
+  if (Array.isArray(v)) return v.map((x) => cleanFields(x, key));
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [neutraliseLogMarkers(k), cleanFields(x, k)]));
   return v;
 }
 
-/** Lines cut field by field, kept in order until RESULT_BUDGET_BYTES; the rest left out. */
+/** Lines cleaned and cut field by field, kept in order until RESULT_BUDGET_BYTES; the rest left out. */
 export function budgetLines(raw: unknown): { lines: unknown[]; leftOut: number } {
   const all = Array.isArray(raw) ? raw : [];
   const lines: unknown[] = [];
   let used = 0;
   for (let i = 0; i < all.length; i++) {
-    const line = cutFields(all[i]);
+    const line = cleanFields(all[i]);
     const size = Buffer.byteLength(JSON.stringify(line), 'utf8') + 2;
     if (used + size > RESULT_BUDGET_BYTES) return { lines, leftOut: all.length - i };
     used += size;
@@ -172,7 +175,8 @@ export function budgetLines(raw: unknown): { lines: unknown[]; leftOut: number }
 // ClaudeCode 2026-12-02 03:20 PM PDT (PR 67 delta review LOW): fold Unicode look-alikes first, so a
 // disguised marker (zero-width characters inside it, full-width or other angle-bracket look-alikes,
 // full-width letters) cannot survive the marker replacement.
-const ZERO_WIDTH = /[\u200B-\u200D\u2060\uFEFF]/g;
+// ClaudeCode 2026-12-02 03:25 PM PDT: + U+0085 (NEL) and U+00AD (soft hyphen).
+const ZERO_WIDTH = /[\u0085\u00AD\u200B-\u200D\u2060\uFEFF]/g;
 const LOOK_ALIKE: Record<string, string> = {
   '\u2039': '<', '\u203A': '>', '\u2329': '<', '\u232A': '>', '\u27E8': '<', '\u27E9': '>',
   '\u276E': '<', '\u276F': '>', '\u3008': '<', '\u3009': '>', '\u02C2': '<', '\u02C3': '>',
@@ -187,18 +191,22 @@ export function foldLookAlikes(text: string): string {
     .replace(/[\u2039\u203A\u2329\u232A\u27E8\u27E9\u276E\u276F\u3008\u3009\u02C2\u02C3\u1438\u1433\u2264\u2265]/g, (c) => LOOK_ALIKE[c]);
 }
 
+/** For ONE string value (or key) only — never for stringified JSON (see cleanFields). */
 export function neutraliseLogMarkers(text: string): string {
   return neutraliseMarkers(foldLookAlikes(text))
     .replace(/<<<\s*LOG\s+LINES/gi, '[marker removed]')
     .replace(/LOG\s+LINES\s*>>>/gi, '[marker removed]');
 }
 
-/** One plain line, the other fields as JSON, then the stranger-written data between the markers. */
+/** One plain line, the other fields as JSON, then the stranger-written data between the markers.
+ *  ClaudeCode 2026-12-02 03:25 PM PDT: every string is cleaned as a value (cleanFields) BEFORE
+ *  stringify; the JSON text itself is never folded or rewritten. Already-cleaned values are stable
+ *  under a second clean (fold and neutralise are idempotent; cut texts are within their limit). */
 export function quoteLog(head: Record<string, unknown>, data: unknown): { content: Array<{ type: 'text'; text: string }> } {
   return {
     content: [{
       type: 'text',
-      text: `${LOG_LINE}\n${neutraliseLogMarkers(JSON.stringify(head, null, 2))}\n${LOG_OPEN}\n${neutraliseLogMarkers(JSON.stringify(data, null, 2))}\n${LOG_CLOSE}`,
+      text: `${LOG_LINE}\n${JSON.stringify(cleanFields(head), null, 2)}\n${LOG_OPEN}\n${JSON.stringify(cleanFields(data), null, 2)}\n${LOG_CLOSE}`,
     }],
   };
 }
@@ -358,24 +366,30 @@ export const handlers: Record<string, ToolHandler> = {
     };
     const r = ((await monitorGet(withQuery(sourcePath(id, '/lines'), q))) ?? {}) as Record<string, unknown>;
     const { lines: raw, next_cursor, ...rest } = r;
-    const b = budgetLines(raw);
+    let b = budgetLines(raw);
     // ClaudeCode 2026-12-02 03:20 PM PDT (PR 67 delta review MEDIUM): cut at row k by the size budget →
     // ONE more GET with the same params and cursor but limit=k. That page ends exactly at row k, so its
     // next_cursor resumes at row k+1 with no repeats and no skips (a time-based resume looped forever
     // when more lines than fit shared one millisecond). Costs one more pull (30/min) and one more recorded read.
+    // ClaudeCode 2026-12-02 03:25 PM PDT (PR 67 review LOW): the page returned is the RE-GET's rows, so
+    // rows and cursor stay in step if lines arrive late; if the re-GET's rows no longer fit, the cut is
+    // repeated once; still not fitting = a clear error (nothing out of step is returned).
     let next: unknown = next_cursor ?? null;
-    if (b.leftOut) {
+    const leftOut = b.leftOut;
+    for (let attempt = 0; b.leftOut; attempt++) {
       if (!b.lines.length) throw new Error('Monitor: one log line is larger than the result limit; nothing could be returned.');
+      if (attempt === 2) throw new Error('Monitor: the log lines kept changing while paging; try again or narrow the window.');
       const again = ((await monitorGet(withQuery(sourcePath(id, '/lines'), { ...q, limit: String(b.lines.length) }))) ?? {}) as Record<string, unknown>;
+      b = budgetLines(again.lines);
       next = again.next_cursor ?? null;
     }
     const head: Record<string, unknown> = {
       ...rest,
       rows: b.lines.length,
-      left_out: b.leftOut,
+      left_out: leftOut,
       next_cursor: next,
-      note: b.leftOut
-        ? `Stopped at the ${RESULT_BUDGET_BYTES / 1000} KB result limit: ${b.leftOut} line(s) left for the next page. Pass next_cursor as cursor to go on.`
+      note: leftOut
+        ? `Stopped at the ${RESULT_BUDGET_BYTES / 1000} KB result limit: more line(s) left for the next page. Pass next_cursor as cursor to go on.`
         : null,
     };
     return quoteLog(head, b.lines);
@@ -400,6 +414,6 @@ export const handlers: Record<string, ToolHandler> = {
         b.leftOut ? `Stopped at the ${RESULT_BUDGET_BYTES / 1000} KB result limit: ${b.leftOut} line(s) left out. Use lsp_monitor_lines on the window for the rest.` : null,
       ].filter(Boolean).join(' ') || null,
     };
-    return quoteLog(head, { alert: cutFields(alert), lines: b.lines });
+    return quoteLog(head, { alert, lines: b.lines });
   },
 };
