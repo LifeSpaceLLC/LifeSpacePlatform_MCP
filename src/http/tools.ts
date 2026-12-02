@@ -25,6 +25,8 @@ import * as tickets from '../services/tickets.js';
 import * as site from '../services/site.js';
 // -- ClaudeCode 2026-11-12 03:14 PM PST: Spaces module.
 import * as spaces from '../services/spaces.js';
+// ClaudeCode 2026-12-02: Monitor read tools.
+import * as monitor from '../services/monitor.js';
 import type { ToolDef, ToolHandler } from '../types.js';
 
 // -- ClaudeCode: (module id, tools, handlers). The id MUST match the module id
@@ -53,6 +55,8 @@ const MODULES: Array<{ id: string; mod: { tools: ToolDef[]; handlers: Record<str
   { id: 'site', mod: site },
   // -- ClaudeCode 2026-11-12 03:14 PM PST: module id is exactly `spaces`.
   { id: 'spaces', mod: spaces },
+  // ClaudeCode 2026-12-02: module id `monitor`. Monitor itself admits only a root operator.
+  { id: 'monitor', mod: monitor },
 ];
 
 export const allTools: ToolDef[] = MODULES.flatMap((m) => m.mod.tools);
