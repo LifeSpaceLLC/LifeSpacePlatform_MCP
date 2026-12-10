@@ -40,7 +40,7 @@ const ID = '00000000-0000-4000-8000-000000000004';
 
 // (1) shape
 const spacesTools = spaces.tools.filter((t) => t.name.startsWith('lsp_spaces_'));
-assert('spaces module exposes 70 lsp_spaces_* tools', spacesTools.length === 70, // -- ClaudeCode 2026-11-15 (catch-up): +catchup_start, +catchup_reported (was 68) // -- ClaudeCode 2026-11-14 (step 7 setup): +cos_start, +cos_space_brief (was 66) // -- ClaudeCode 2026-11-14 (step 6 caps): +usage, +watch_flags (was 64) // -- ClaudeCode 2026-11-14 (step 5 sweep): +sweep_start/read/propose, +sweeps_due, +suggestions_list, +suggestion_decide (was 58) // -- ClaudeCode 2026-11-14 (step 4 inbox): +match_read, +match_flag, +missed_add, +flag_undo (was 54) // -- ClaudeCode 2026-11-14 (step 3 links): +match_links, +match_link_open, +link_sensitivity_get/set (was 50) // -- ClaudeCode 2026-11-14 (step 2 matches): +matches_list, +match_text, +text_read_get/set (was 46)
+assert('spaces module exposes 72 lsp_spaces_* tools', spacesTools.length === 72, // -- ClaudeCode 2026-12-10 (ATLAS Order B): +today, +number_value_add (was 70) // -- ClaudeCode 2026-11-15 (catch-up): +catchup_start, +catchup_reported (was 68) // -- ClaudeCode 2026-11-14 (step 7 setup): +cos_start, +cos_space_brief (was 66) // -- ClaudeCode 2026-11-14 (step 6 caps): +usage, +watch_flags (was 64) // -- ClaudeCode 2026-11-14 (step 5 sweep): +sweep_start/read/propose, +sweeps_due, +suggestions_list, +suggestion_decide (was 58) // -- ClaudeCode 2026-11-14 (step 4 inbox): +match_read, +match_flag, +missed_add, +flag_undo (was 54) // -- ClaudeCode 2026-11-14 (step 3 links): +match_links, +match_link_open, +link_sensitivity_get/set (was 50) // -- ClaudeCode 2026-11-14 (step 2 matches): +matches_list, +match_text, +text_read_get/set (was 46)
   String(spacesTools.length)); // -- ClaudeCode 2026-11-13 (checks tools): +checks_list/retry, +hold_get/set (was 42) // -- ClaudeCode 2026-11-13 (filter tools): +filter_get/put/versions (was 39) // -- ClaudeCode 2026-11-13 12:53 PM PDT (sorter): +sorting_start/stop, +runs_list/compare (was 35) // -- ClaudeCode 2026-11-13 (topics): +4 topic tools (was 31) // -- ClaudeCode 2026-11-13 (add a Space): +space_add, +space_rename (was 29)
 for (const t of spaces.tools) {
   assert(`${t.name}: name/description/inputSchema/handler`,
@@ -197,6 +197,10 @@ const cases: Array<[string, Record<string, unknown>, string, string, unknown]> =
   ['lsp_spaces_catchup_start', { space_tenant_id: S, connection_id: C, days: 30 }, 'POST', `/v1/spaces/${S}/connections/${C}/catch-up`, { days: 30 }],
   ['lsp_spaces_catchup_start', { space_tenant_id: S, connection_id: C, days: 90 }, 'POST', `/v1/spaces/${S}/connections/${C}/catch-up`, { days: 90 }],
   ['lsp_spaces_catchup_reported', { catchup_id: ID }, 'POST', `/v1/catchups/${ID}/reported`, {}],
+  // -- ClaudeCode 2026-12-10 (ATLAS Order B): the two chat tools (correlation id + log line: services/spaces-atlas.test.ts)
+  ['lsp_spaces_today', {}, 'GET', '/v1/atlas/chat/today', undefined],
+  ['lsp_spaces_today', { space: S }, 'GET', `/v1/atlas/chat/today?space=${S}`, undefined],
+  ['lsp_spaces_number_value_add', { space: S, number_id: ID, value: 3, as_of: '2026-12-10T09:00:00Z' }, 'POST', `/v1/atlas/chat/numbers/${ID}/values?space=${S}`, { value: 3, as_of: '2026-12-10T09:00:00Z' }],
 ];
 for (const [tool, args, method, path, body] of cases) {
   const before = calls.length;

@@ -41,7 +41,7 @@ import {
   type CallerClaims,
 } from './http/tools.js';
 import { requestContext } from './request-context.js';
-import { gateToken } from './http/token-gate.js'; // -- ClaudeCode 2026-11-28 (H1)
+import { gateToken, clientAddress } from './http/token-gate.js'; // -- ClaudeCode 2026-11-28 (H1) // -- ClaudeCode 2026-12-10 (ATLAS Order B): + clientAddress for the ATLAS chat call line
 import { errText } from './client.js';
 import {
   renderStartPage,
@@ -353,7 +353,7 @@ const handleMcpPost: express.RequestHandler = async (req, res) => {
   try {
     await server.connect(transport);
     // Bind the caller's Trust JWT for every downstream LSP call this request makes.
-    await requestContext.run({ bearer, claims: claims as Record<string, unknown> }, () =>
+    await requestContext.run({ bearer, claims: claims as Record<string, unknown>, clientAddr: clientAddress(req) }, () => // -- ClaudeCode 2026-12-10 (ATLAS Order B): + clientAddr
       transport.handleRequest(req, res, req.body),
     );
   } catch (err) {
