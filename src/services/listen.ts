@@ -14,7 +14,7 @@ import { call, okText } from '../client.js';
 export const TOKEN_MASK = '****';
 export const SOURCE_TOKEN_NOTE =
   'The webhook token (and the inbound URL or address built from it) is kept out of this transcript on purpose. ' +
-  'A tenant admin can read it with Listen\'s reveal-token route (POST /v1/sources/<id>/reveal-token).';
+  'The full URL is shown in Admin\'s Listen page when the source is created and when its token is rotated.'; // -- ClaudeCode 2026-12-10 (PR 69 review): no pointer to a route that is not live
 const maskTok = (t: string): string => `${TOKEN_MASK}${t.slice(-4)}`;
 const HOOK_PATH = /(\/v1\/hooks\/)([^/?#\s"]+)/g;
 const TOKEN_KEYS = new Set(['webhookToken', 'webhook_token']);

@@ -57,6 +57,9 @@ test('register_source: the token minted at creation is masked, with a line sayin
   assert.equal(b.inbound_address, `****${MADE_UP_2.slice(-4)}@inbound.example.com`);
   assert.equal(b.has_token, true);
   assert.equal(b.note, SOURCE_TOKEN_NOTE);
+  // -- ClaudeCode 2026-12-10 (PR 69 review): the note points at Admin's Listen page, never at a route that is not live.
+  assert.match(String(b.note), /Admin's Listen page/);
+  assert.ok(!String(b.note).includes('reveal-token'));
 });
 
 test('register_source: a poll source (no token) gets no note', async () => {
