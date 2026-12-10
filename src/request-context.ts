@@ -12,6 +12,8 @@ export interface RequestContext {
   bearer: string;
   /** Decoded JWT claims (role, modules, tenant_id, email…) for tool filtering. */
   claims?: Record<string, unknown>;
+  /** -- ClaudeCode 2026-12-10 (ATLAS Order B): the caller's address as token-gate.ts clientAddress(req) reads it (HTTP only). */
+  clientAddr?: string;
 }
 
 export const requestContext = new AsyncLocalStorage<RequestContext>();
