@@ -16,7 +16,7 @@ globalThis.fetch = (async (url: string, init?: { method?: string }) => {
   return new Response(reply.raw ?? JSON.stringify(reply.body), { status: reply.status });
 }) as typeof fetch;
 
-const { maskShapes, maskFlowAnswer, maskListenAnswer, holdsMaskedValue, LISTEN_INBOUND_DOMAIN } = await import('./mask-tokens.js');
+const { maskShapes, maskFlowAnswer, maskListenAnswer, holdsMaskedValue, LISTEN_INBOUND_DOMAIN, inboundDomainFrom, maskedInboundRe, maskInboundAddresses } = await import('./mask-tokens.js');
 const { handlers: flow, MASKED_WRITE_REFUSED } = await import('./services/flow.js');
 const { handlers: listen } = await import('./services/listen.js');
 const { handlers: projects } = await import('./services/projects.js');
@@ -35,7 +35,7 @@ const tail = TOK.slice(-4);
 test('the hooks path and the inbound address are masked; look-alikes are not', () => {
   assert.equal(maskShapes(`https://listen.lifespace.com/v1/hooks/${TOK}?test=1`), `https://listen.lifespace.com/v1/hooks/****${tail}?test=1`);
   assert.equal(maskShapes(`Mail ${TOK}@inbound.lifespace.com now`), `Mail ****${tail}@inbound.lifespace.com now`);
-  assert.equal(maskShapes(`Name <${TOK}@INBOUND.lifespace.com>`), `Name <****${tail}@inbound.lifespace.com>`);
+  assert.equal(maskShapes(`Name <${TOK}@INBOUND.lifespace.com>`), `Name <****${tail}@INBOUND.lifespace.com>`, 'the domain text stays as written');
   assert.equal(maskShapes(`Write to ${TOK}@inbound.lifespace.com.`), `Write to ****${tail}@inbound.lifespace.com.`);
   // not the exact shapes → untouched
   for (const s of [`/v1/hooks/${TOK}ab`, `/v1/hooks/${TOK.slice(0, 40)}`, `x${TOK}@inbound.lifespace.com`, `${TOK}@inbound.lifespace.com.evil`, `${TOK}@example.com`, `/v2/hooks/${TOK}`]) {
@@ -200,7 +200,8 @@ test('run answers: webhookToken / webhook_token / inbound_url FIELDS masked anyw
     assert.ok(!out.includes(TOK), name);
     const o = JSON.parse(out);
     const src = (o.steps?.[0]?.output ?? o.runs?.[0]?.output ?? o.run?.output).sources[0];
-    assert.equal(src.webhookToken, `****${shortish.slice(-4)}`, name);
+    assert.equal(src.webhookToken, shortish, `${name}: a value that is not 48 hex is left untouched`);
+    assert.equal(src.webhook_token, `****${tail}`, `${name}: a 48-hex value is masked`);
     assert.equal(src.inbound_url, `https://listen.lifespace.com/v1/hooks/****${shortish.slice(-4)}?x=1`, name);
     assert.equal(src.note, shortish, `${name}: other fields untouched`);
   }
@@ -253,4 +254,59 @@ test('list_sources shows has_webhook_secret, never the label', async () => {
   assert.equal(rows[1].has_webhook_secret, false);
   assert.ok(!JSON.stringify(rows).includes('zz-made-up-label'));
   assert.ok(!('webhookSecretLabel' in rows[0]));
+});
+
+// ─── follow-up round 2 ────────────────────────────────────────────────────────
+const onlyTokenDiffers = (input: string, out: string, tok: string) => {
+  const i = input.indexOf(tok);
+  assert.ok(i >= 0);
+  assert.equal(out, input.slice(0, i) + `****${tok.slice(-4)}` + input.slice(i + tok.length), 'output differs from input ONLY in the token characters');
+};
+test('non-ASCII letters before an address (1, 5, 60 of them; incl. a capital dotted I) never shift the mask', () => {
+  for (const n of [1, 5, 60]) {
+    for (const ch of ['İ', 'ß', 'Ⅻ', 'é']) {
+      const input = `To: ${ch.repeat(n)} Desk <${TOK}@inbound.lifespace.com> and more`;
+      const out = maskShapes(input);
+      assert.ok(!out.includes(TOK), `${n}×${ch}`);
+      onlyTokenDiffers(input, out, TOK);
+    }
+  }
+  // through a run answer (the review's reproduction)
+  const env = { run: { input: { envelope: { to: `İİ Desk <${TOK}@inbound.lifespace.com>` } } } };
+  assert.ok(!JSON.stringify(maskFlowAnswer(env)).includes(TOK));
+});
+
+test('an upper-case domain and upper-case hex are masked; only the token characters change', () => {
+  const up = TOK.toUpperCase();
+  for (const input of [`x ${TOK}@INBOUND.LIFESPACE.COM y`, `x ${up}@inbound.lifespace.com y`, `x ${up}@Inbound.LifeSpace.com.`]) {
+    const tok = input.includes(up) ? up : TOK;
+    const out = maskShapes(input);
+    assert.ok(!out.includes(tok), input);
+    onlyTokenDiffers(input, out, tok);
+  }
+});
+
+test('48 NON-hex characters before the domain are not masked', () => {
+  const nonHex = 'g'.repeat(48);
+  const input = `${nonHex}@inbound.lifespace.com`;
+  assert.equal(maskShapes(input), input);
+  const mixed = `${TOK.slice(0, 47)}z@inbound.lifespace.com`;
+  assert.equal(maskShapes(mixed), mixed);
+});
+
+test('the inbound domain setting: blank falls back to the default; dots are escaped; ASCII lower case', () => {
+  assert.equal(inboundDomainFrom(undefined), 'inbound.lifespace.com');
+  assert.equal(inboundDomainFrom('   '), 'inbound.lifespace.com');
+  assert.equal(inboundDomainFrom(' In.Example.Test '), 'in.example.test');
+  const re = maskedInboundRe('in.example.test');
+  assert.equal(re.test('****abcd@in.example.test'), true);
+  assert.equal(re.test('****abcd@inXexample.test'), false, 'a dot is a literal dot');
+  assert.equal(maskInboundAddresses(`${TOK}@in.example.test`, 'In.Example.Test'), `****${tail}@in.example.test`);
+  assert.equal(maskInboundAddresses(`${TOK}@inXexample.test`, 'in.example.test'), `${TOK}@inXexample.test`);
+});
+
+test('run fields: an inbound_url segment already in mask form is not masked again', async () => {
+  reply = { status: 200, body: { run: { id: 'r1', output: { inbound_url: 'https://listen.lifespace.com/v1/hooks/****abcd' } } } };
+  const o = JSON.parse(text(await run(flow, 'lsp_flow_run_get', { run_id: 'r1' })));
+  assert.equal(o.run.output.inbound_url, 'https://listen.lifespace.com/v1/hooks/****abcd');
 });

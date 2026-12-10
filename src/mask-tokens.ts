@@ -18,23 +18,35 @@
 // found by scanning for the domain with indexOf and checking the 48 characters before it, so a long string costs
 // one pass. The inbound domain comes from configuration (LSP_LISTEN_INBOUND_DOMAIN), default today's value.
 export const TOKEN_MASK = '****';
-export const LISTEN_INBOUND_DOMAIN = (process.env.LSP_LISTEN_INBOUND_DOMAIN ?? 'inbound.lifespace.com').trim().toLowerCase() || 'inbound.lifespace.com';
-const escapeRe = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+export const DEFAULT_INBOUND_DOMAIN = 'inbound.lifespace.com';
+// -- ClaudeCode 2026-12-10 (follow-up round 2): ASCII-only, length-preserving lower case. String#toLowerCase can
+// LENGTHEN a string (a capital dotted I becomes two characters), so positions found in its result must never be
+// used on the original. Only A-Z change here, one character for one.
+export const asciiLower = (x: string): string => x.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
+/** The inbound domain from a configuration value: trimmed, ASCII lower case; blank or absent = the default. */
+export function inboundDomainFrom(raw: string | undefined): string {
+  const d = asciiLower((raw ?? '').trim());
+  return d || DEFAULT_INBOUND_DOMAIN;
+}
+export const LISTEN_INBOUND_DOMAIN = inboundDomainFrom(process.env.LSP_LISTEN_INBOUND_DOMAIN);
+export const escapeRe = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const HOOK_TOKEN_RE = /\/v1\/hooks\/([0-9a-f]{48})(?![0-9a-zA-Z])/g;
 // What a masked value looks like, for the write refusal: 3 or more stars, or 3 or more percent-encoded stars
 // (%2A), where the token would be. Hand-edited forms count too.
 const STARS = '(?:\\*{3,}|(?:%2[aA]){3,})';
 export const MASKED_HOOK_RE = new RegExp(`\\/v1\\/hooks\\/${STARS}`, 'i');
-export const MASKED_INBOUND_RE = new RegExp(`${STARS}[0-9A-Za-z]{0,8}@${escapeRe(LISTEN_INBOUND_DOMAIN)}`, 'i');
+export const maskedInboundRe = (domain: string): RegExp => new RegExp(`${STARS}[0-9A-Za-z]{0,8}@${escapeRe(domain)}`, 'i');
+export const MASKED_INBOUND_RE = maskedInboundRe(LISTEN_INBOUND_DOMAIN);
 
 const isHex = (c: number) => (c >= 48 && c <= 57) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70);
 const isLocalChar = (c: number) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 46 || c === 95 || c === 37 || c === 43 || c === 45;
 const isDomainChar = (c: number) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 45;
 /** Every `<48 hex>@<inbound domain>` (exact local part, exact domain end) masked. One pass. */
-function maskInboundAddresses(s: string): string {
-  const needle = `@${LISTEN_INBOUND_DOMAIN}`;
-  const lower = s.toLowerCase();
+export function maskInboundAddresses(s: string, domain: string = LISTEN_INBOUND_DOMAIN): string {
+  const needle = `@${asciiLower(domain)}`;
+  const lower = asciiLower(s); // same length as s: every position below is valid on s
+  if (lower.length !== s.length) return s; // cannot happen (A-Z only); never index one string with another's positions
   let from = 0;
   let out = '';
   let last = 0;
@@ -51,8 +63,8 @@ function maskInboundAddresses(s: string): string {
     let ok = true;
     for (let i = start; i < at; i++) if (!isHex(s.charCodeAt(i))) { ok = false; break; }
     if (!ok || (start > 0 && isLocalChar(s.charCodeAt(start - 1)))) continue;
-    out += s.slice(last, start) + maskTok(s.slice(start, at)) + '@' + LISTEN_INBOUND_DOMAIN;
-    last = end;
+    out += s.slice(last, start) + maskTok(s.slice(start, at)); // the domain text stays as written
+    last = at;
   }
   return last === 0 ? s : out + s.slice(last);
 }
@@ -145,7 +157,9 @@ export function maskFlowAnswer(value: unknown): unknown {
 function runFields(o: Record<string, unknown>): Record<string, unknown> {
   if (!('webhookToken' in o) && !('webhook_token' in o) && !('inbound_url' in o)) return o;
   const out: Record<string, unknown> = { ...o };
-  for (const k of ['webhookToken', 'webhook_token'] as const) if (typeof out[k] === 'string' && out[k]) out[k] = maskTok(out[k] as string);
+  // -- ClaudeCode 2026-12-10 (follow-up round 2): only a value shaped like a Listen token (48 hex) is masked; any
+  // other value (short, a cursor, already masked) is left untouched.
+  for (const k of ['webhookToken', 'webhook_token'] as const) if (typeof out[k] === 'string' && /^[0-9a-fA-F]{48}$/.test(out[k] as string)) out[k] = maskTok(out[k] as string);
   if (typeof out.inbound_url === 'string') out.inbound_url = (out.inbound_url as string).replace(/(\/v1\/hooks\/)([^/?#\s]+)/i, (_m, pre: string, seg: string) => `${pre}${/^\*{4}[^*]{0,4}$/.test(seg) ? seg : maskTok(seg)}`);
   return out;
 }
