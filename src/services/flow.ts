@@ -14,7 +14,7 @@ import { call, okText, errText } from '../client.js';
 // comes back byte-identical otherwise. lsp_flow_write refuses a graph that holds a masked value.
 export const MASKED_WRITE_REFUSED =
   'This flow holds a masked webhook address (****…). A masked value cannot be saved: put the real value back or remove it. Nothing was sent.';
-import { maskFlowAnswer as maskTokens, holdsMaskedValue } from '../mask-tokens.js';
+import { maskFlowAnswer as maskTokens, maskFlowRunAnswer, holdsMaskedValue } from '../mask-tokens.js';
 
 export const tools: ToolDef[] = [
   {
@@ -123,14 +123,14 @@ export const handlers: Record<string, ToolHandler> = {
   },
   lsp_flow_run: async (args) => {
     const { flow_key, ...body } = args as { flow_key: string } & Record<string, unknown>;
-    return okText(maskTokens(await call('flow', `/v1/flows/${encodeURIComponent(flow_key)}/run`, 'POST', body)));
+    return okText(maskFlowRunAnswer(await call('flow', `/v1/flows/${encodeURIComponent(flow_key)}/run`, 'POST', body)));
   },
   lsp_flow_runs_list: async (args) => {
     const qs = new URLSearchParams(args as Record<string, string>).toString();
-    return okText(maskTokens(await call('flow', `/v1/runs${qs ? `?${qs}` : ''}`, 'GET')));
+    return okText(maskFlowRunAnswer(await call('flow', `/v1/runs${qs ? `?${qs}` : ''}`, 'GET')));
   },
   lsp_flow_run_get: async (args) => {
     const { run_id } = args as { run_id: string };
-    return okText(maskTokens(await call('flow', `/v1/runs/${encodeURIComponent(run_id)}`, 'GET')));
+    return okText(maskFlowRunAnswer(await call('flow', `/v1/runs/${encodeURIComponent(run_id)}`, 'GET')));
   },
 };

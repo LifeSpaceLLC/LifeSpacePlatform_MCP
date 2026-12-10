@@ -16,7 +16,7 @@ globalThis.fetch = (async (url: string, init?: { method?: string }) => {
   return new Response(reply.raw ?? JSON.stringify(reply.body), { status: reply.status });
 }) as typeof fetch;
 
-const { maskShapes, maskFlowAnswer, maskListenAnswer, holdsMaskedValue, STRING_GUARD_BYTES } = await import('./mask-tokens.js');
+const { maskShapes, maskFlowAnswer, maskListenAnswer, holdsMaskedValue, LISTEN_INBOUND_DOMAIN } = await import('./mask-tokens.js');
 const { handlers: flow, MASKED_WRITE_REFUSED } = await import('./services/flow.js');
 const { handlers: listen } = await import('./services/listen.js');
 const { handlers: projects } = await import('./services/projects.js');
@@ -45,7 +45,7 @@ test('the hooks path and the inbound address are masked; look-alikes are not', (
 
 test('a 300 KB string (base64-like, no breaks) masks in under 50 ms', () => {
   const big = randomBytes(225 * 1024).toString('base64'); // ~300 KB, one unbroken run
-  assert.ok(big.length >= 300 * 1024 && big.length > STRING_GUARD_BYTES);
+  assert.ok(big.length >= 300 * 1024);
   const t0 = performance.now();
   const out = maskFlowAnswer({ body: `${big} /v1/hooks/${TOK} ${big}@x` });
   const ms = performance.now() - t0;
@@ -53,14 +53,19 @@ test('a 300 KB string (base64-like, no breaks) masks in under 50 ms', () => {
   assert.ok(!JSON.stringify(out).includes(TOK), 'the hooks path is still masked over the guard size');
   const t1 = performance.now();
   maskListenAnswer({ inbound_address: big, text: `${'a'.repeat(300 * 1024)}@` });
-  assert.ok(performance.now() - t1 < 50);
+  const hexRun = 'a'.repeat(300 * 1024) + `@${LISTEN_INBOUND_DOMAIN}`; // the worst case for the address scan
+  const masked = maskShapes(`${hexRun} ${'f'.repeat(300 * 1024)}@${LISTEN_INBOUND_DOMAIN} ${TOK}@${LISTEN_INBOUND_DOMAIN}`);
+  assert.ok(performance.now() - t1 < 50, 'address scan is one pass');
+  assert.ok(masked.includes(`${'a'.repeat(48)}@`), 'a long hex run is not an exact 48-hex local part: left as is');
+  assert.ok(!masked.includes(TOK), 'an exact token address at the end of 600 KB is masked');
 });
 
-test('over the guard size only the hooks path is checked (knowingly: an inbound address there is left)', () => {
-  const pad = 'x'.repeat(STRING_GUARD_BYTES + 1);
-  const out = maskShapes(`${pad} /v1/hooks/${TOK} ${TOK}@inbound.lifespace.com`);
+test('long strings: the inbound address is checked too (no size guard)', () => {
+  const pad = 'x'.repeat(9 * 1024);
+  const out = maskShapes(`${pad} /v1/hooks/${TOK} ${TOK}@inbound.lifespace.com ${pad}`);
   assert.ok(out.includes(`/v1/hooks/****${tail}`));
-  assert.ok(out.includes(`${TOK}@inbound.lifespace.com`), 'address check skipped over the guard');
+  assert.ok(out.includes(`****${tail}@inbound.lifespace.com`));
+  assert.ok(!out.includes(TOK));
 });
 
 // ─── Flow answers: byte-identical ordinary data ─────────────────────────────
@@ -172,4 +177,80 @@ test('a raw non-JSON error body is never returned whole: status + a fixed line',
     assert.equal(e.body, null);
     return true;
   });
+});
+
+// ─── follow-up ────────────────────────────────────────────────────────────────
+test('the inbound domain comes from configuration (LSP_LISTEN_INBOUND_DOMAIN), default today\'s value', async () => {
+  assert.equal(LISTEN_INBOUND_DOMAIN, 'inbound.lifespace.com');
+  const { spawnSync } = await import('node:child_process');
+  const { fileURLToPath } = await import('node:url');
+  const here = fileURLToPath(new URL('./mask-tokens.ts', import.meta.url));
+  const code = `const m = await import(${JSON.stringify('file://' + here)}); console.log(m.maskShapes('${TOK}@mail.example.test ${TOK}@inbound.lifespace.com'));`;
+  const r = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', code], { env: { PATH: process.env.PATH, LSP_LISTEN_INBOUND_DOMAIN: 'Mail.Example.test' }, encoding: 'utf8', cwd: fileURLToPath(new URL('..', import.meta.url)) });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), `****${tail}@mail.example.test ${TOK}@inbound.lifespace.com`);
+});
+
+test('run answers: webhookToken / webhook_token / inbound_url FIELDS masked anywhere; other fields untouched', async () => {
+  const shortish = 'zzmadeupnothex0123456789'; // a made-up, non-hex value: only the field name catches it
+  const step = { output: { sources: [{ id: 's1', webhookToken: shortish, webhook_token: TOK, inbound_url: `https://listen.lifespace.com/v1/hooks/${shortish}?x=1`, note: shortish }] } };
+  for (const [name, body, args] of [['lsp_flow_run_get', { run: { id: 'r1' }, steps: [step] }, { run_id: 'r1' }], ['lsp_flow_runs_list', { runs: [{ id: 'r1', output: step.output }] }, {}], ['lsp_flow_run', { run: { id: 'r1', output: step.output } }, { flow_key: 'k' }]] as const) {
+    reply = { status: 200, body };
+    const out = text(await run(flow, name, args));
+    assert.ok(!out.includes(TOK), name);
+    const o = JSON.parse(out);
+    const src = (o.steps?.[0]?.output ?? o.runs?.[0]?.output ?? o.run?.output).sources[0];
+    assert.equal(src.webhookToken, `****${shortish.slice(-4)}`, name);
+    assert.equal(src.inbound_url, `https://listen.lifespace.com/v1/hooks/****${shortish.slice(-4)}?x=1`, name);
+    assert.equal(src.note, shortish, `${name}: other fields untouched`);
+  }
+});
+
+test('the run-field rule is NOT applied to a flow graph (read-then-write stays byte-identical)', async () => {
+  const body = { flow: { graph: { bindings: [{ kind: 'webhook', config: { webhook_token: 'zz-not-a-listen-token', inbound_url: 'https://x.example/v1/hooks/zzabc' } }] } } };
+  reply = { status: 200, body };
+  assert.equal(text(await run(flow, 'lsp_flow_get', { flow_key: 'k' })), JSON.stringify(body, null, 2));
+});
+
+test('holdsMaskedValue refuses hand-edited masks: 3+ stars, percent-encoded stars', async () => {
+  for (const v of ['https://listen.lifespace.com/v1/hooks/***abcd', 'https://listen.lifespace.com/v1/hooks/*****', 'https://listen.lifespace.com/v1/hooks/%2A%2A%2Aabcd', 'https://listen.lifespace.com/v1/hooks/%2a%2a%2a%2a', '***abcd@inbound.lifespace.com', '%2A%2A%2A%2Aabcd@INBOUND.lifespace.com']) {
+    assert.equal(holdsMaskedValue({ graph: { url: v } }), true, v);
+    const before = calls.length;
+    const r = await run(flow, 'lsp_flow_write', { flow_key: 'k', name: 'k', graph: { steps: [{ id: 'a', config: { url: v } }] } });
+    assert.equal(r.isError, true, v);
+    assert.equal(calls.length, before, `${v}: nothing sent`);
+  }
+  for (const v of ['https://x.example/v1/hooks/**', 'a**b@inbound.lifespace.com', 'https://x.example/v1/hooks/abc']) assert.equal(holdsMaskedValue({ v }), false, v);
+});
+
+test('the three tools not covered before: lsp_flow_list, lsp_flow_write\'s ANSWER, lsp_listen_replay', async () => {
+  reply = { status: 200, body: { flows: [{ note: `https://listen.lifespace.com/v1/hooks/${TOK}` }] } };
+  assert.ok(!text(await run(flow, 'lsp_flow_list')).includes(TOK));
+  reply = { status: 201, body: { flow: { note: `${TOK}@inbound.lifespace.com` } } };
+  const w = await run(flow, 'lsp_flow_write', { flow_key: 'k', name: 'k', graph: { steps: [] } });
+  assert.ok(!text(w).includes(TOK));
+  reply = { status: 200, body: { ok: true, stats: { note: `/v1/hooks/${TOK}` }, source: { webhookToken: TOK } } };
+  const r = JSON.parse(text(await run(listen, 'lsp_listen_replay', { source_id: 's1' })));
+  assert.ok(!JSON.stringify(r).includes(TOK));
+  assert.equal(r.source.has_token, true);
+});
+
+test('a Listen error uses the Listen masking (token FIELDS too, not only the shapes)', async () => {
+  reply = { status: 409, body: { error: 'conflict', source: { webhookToken: 'zzmadeupnothex0123456789', webhookSecretLabel: 'zz-label' } } };
+  await assert.rejects(run(listen, 'lsp_listen_list_sources'), (e: Error & { body?: { source: Record<string, unknown> } }) => {
+    assert.equal(e.body!.source.has_token, true);
+    assert.ok(!('webhookToken' in e.body!.source));
+    assert.equal(e.body!.source.has_webhook_secret, true);
+    assert.ok(!JSON.stringify(e.body).includes('zz-label'));
+    return true;
+  });
+});
+
+test('list_sources shows has_webhook_secret, never the label', async () => {
+  reply = { status: 200, body: [{ id: 's1', webhookSecretLabel: 'zz-made-up-label' }, { id: 's2', webhookSecretLabel: null }] };
+  const rows = JSON.parse(text(await run(listen, 'lsp_listen_list_sources'))) as Array<Record<string, unknown>>;
+  assert.equal(rows[0].has_webhook_secret, true);
+  assert.equal(rows[1].has_webhook_secret, false);
+  assert.ok(!JSON.stringify(rows).includes('zz-made-up-label'));
+  assert.ok(!('webhookSecretLabel' in rows[0]));
 });

@@ -110,11 +110,9 @@ export const handlers: Record<string, ToolHandler> = {
   // -- ClaudeCode 2026-12-10 (mask source tokens, round 2): every Listen tool answer is masked in the tool.
   lsp_listen_list_sources: async () => okText(maskTokens(await call('listen', '/v1/sources', 'GET'))),
   lsp_listen_register_source: async (args) => {
-    const made0 = maskTokens(await call('listen', '/v1/sources', 'POST', args));
-    // -- ClaudeCode 2026-12-10 (round 3): the secret label is passed through to Listen but never echoed back.
-    const made = made0 && typeof made0 === 'object' && !Array.isArray(made0)
-      ? Object.fromEntries(Object.entries(made0 as Record<string, unknown>).filter(([k]) => k !== 'webhookSecretLabel' && k !== 'webhook_secret_label'))
-      : made0;
+    // -- ClaudeCode 2026-12-10 (mask follow-up): the secret label is passed through to Listen; the answer shows only
+    // has_webhook_secret (the shared Listen masking replaces the label field everywhere).
+    const made = maskTokens(await call('listen', '/v1/sources', 'POST', args));
     const masked = made && typeof made === 'object' && !Array.isArray(made) && (made as Record<string, unknown>).has_token === true;
     return okText(masked ? { ...(made as Record<string, unknown>), note: SOURCE_TOKEN_NOTE } : made);
   },
