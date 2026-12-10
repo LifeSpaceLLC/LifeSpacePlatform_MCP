@@ -5,6 +5,46 @@
 import type { ToolDef, ToolHandler } from '../types.js';
 import { call, okText } from '../client.js';
 
+// -- ClaudeCode 2026-12-10 (mask source tokens): a Listen webhook token is the whole capability (anyone who
+// holds it can post to /v1/hooks/<token>; for inbound_email it is the mail address). It must never land in
+// a model transcript. Every Listen tool that can return a source runs its answer through maskSourceTokens,
+// defensively, even if an older Listen still sends the full value: webhookToken / webhook_token become
+// has_token + webhook_token_masked (a fixed mask + the last 4), and the token inside inbound_url /
+// inbound_address is masked the same way. Any other string holding a /v1/hooks/<token> path is masked too.
+export const TOKEN_MASK = '****';
+export const SOURCE_TOKEN_NOTE =
+  'The webhook token (and the inbound URL or address built from it) is kept out of this transcript on purpose. ' +
+  'A tenant admin can read it with Listen\'s reveal-token route (POST /v1/sources/<id>/reveal-token).';
+const maskTok = (t: string): string => `${TOKEN_MASK}${t.slice(-4)}`;
+const HOOK_PATH = /(\/v1\/hooks\/)([^/?#\s"]+)/g;
+const TOKEN_KEYS = new Set(['webhookToken', 'webhook_token']);
+
+function maskString(key: string, v: string): string {
+  if (key === 'inbound_address' || key === 'inboundAddress') {
+    const at = v.lastIndexOf('@');
+    return at > 0 ? `${maskTok(v.slice(0, at))}${v.slice(at)}` : maskTok(v);
+  }
+  return v.replace(HOOK_PATH, (_m, pre: string, tok: string) => `${pre}${tok.startsWith(TOKEN_MASK) ? tok : maskTok(tok)}`);
+}
+
+export function maskSourceTokens(value: unknown, key = ''): unknown {
+  if (Array.isArray(value)) return value.map((v) => maskSourceTokens(v));
+  if (typeof value === 'string') return maskString(key, value);
+  if (!value || typeof value !== 'object') return value;
+  const out: Record<string, unknown> = {};
+  let sawToken = false;
+  let tokenValue: unknown = null;
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (TOKEN_KEYS.has(k)) { sawToken = true; if (typeof v === 'string' && v) tokenValue = v; continue; }
+    out[k] = maskSourceTokens(v, k);
+  }
+  if (sawToken) {
+    if (!('has_token' in out)) out.has_token = typeof tokenValue === 'string';
+    if (!('webhook_token_masked' in out)) out.webhook_token_masked = typeof tokenValue === 'string' ? maskTok(tokenValue) : null;
+  }
+  return out;
+}
+
 export const tools: ToolDef[] = [
   {
     name: 'lsp_listen_list_sources',
@@ -15,7 +55,7 @@ export const tools: ToolDef[] = [
   {
     name: 'lsp_listen_register_source',
     description:
-      "Register a new inbound source. transport='webhook' (provider 'catch_hook' — returns a minted inbound_url anything can POST to; provider 'inbound_email' — returns a minted inbound_address anything can EMAIL, via SendGrid Inbound Parse) or transport='api_poll' (provider 'gmail' = mailbox poll [then call lsp_listen_connect_source]; 'http'/'rss' = poll a REST endpoint/feed). config carries preset settings (poll url, records_path, id_field, gmail label, etc.).",
+      "Register a new inbound source. transport='webhook' (provider 'catch_hook' — mints an inbound_url anything can POST to; provider 'inbound_email' — mints an inbound_address anything can EMAIL, via SendGrid Inbound Parse; the token inside both is shown masked here, never in full) or transport='api_poll' (provider 'gmail' = mailbox poll [then call lsp_listen_connect_source]; 'http'/'rss' = poll a REST endpoint/feed). config carries preset settings (poll url, records_path, id_field, gmail label, etc.).",
     inputSchema: {
       type: 'object',
       properties: {
@@ -90,8 +130,13 @@ export const tools: ToolDef[] = [
 ];
 
 export const handlers: Record<string, ToolHandler> = {
-  lsp_listen_list_sources: async () => okText(await call('listen', '/v1/sources', 'GET')),
-  lsp_listen_register_source: async (args) => okText(await call('listen', '/v1/sources', 'POST', args)),
+  // -- ClaudeCode 2026-12-10 (mask source tokens): both tools that return a source are masked in the tool.
+  lsp_listen_list_sources: async () => okText(maskSourceTokens(await call('listen', '/v1/sources', 'GET'))),
+  lsp_listen_register_source: async (args) => {
+    const made = maskSourceTokens(await call('listen', '/v1/sources', 'POST', args));
+    const masked = made && typeof made === 'object' && !Array.isArray(made) && (made as Record<string, unknown>).has_token === true;
+    return okText(masked ? { ...(made as Record<string, unknown>), note: SOURCE_TOKEN_NOTE } : made);
+  },
   lsp_listen_connect_source: async (args) => {
     const { source_id } = args as { source_id: string };
     return okText(await call('listen', `/v1/oauth/gmail/start?source_id=${encodeURIComponent(source_id)}`, 'GET'));
