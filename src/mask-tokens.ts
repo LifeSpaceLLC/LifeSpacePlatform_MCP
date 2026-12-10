@@ -13,28 +13,70 @@
 //     part is masked; plus the two string shapes.
 //   maskFlowAnswer — Flow tools: the publish answer's top-level trigger rows (config.webhook_token → has_token +
 //     webhook_token_masked) and, everywhere, only the two string shapes. No other field is touched, no depth cut.
-// Strings over STRING_GUARD_BYTES get only the hooks-path check (one pass, no backtracking).
+// -- ClaudeCode 2026-12-10 (mask follow-up): both shapes are checked on every string, any length (the 8 KB guard is
+// gone: a 9 KB non-JSON http body leaked an address). The hooks path is a linear regex; the inbound address is
+// found by scanning for the domain with indexOf and checking the 48 characters before it, so a long string costs
+// one pass. The inbound domain comes from configuration (LSP_LISTEN_INBOUND_DOMAIN), default today's value.
 export const TOKEN_MASK = '****';
-export const STRING_GUARD_BYTES = 8 * 1024;
-export const LISTEN_INBOUND_DOMAIN = 'inbound.lifespace.com';
+export const DEFAULT_INBOUND_DOMAIN = 'inbound.lifespace.com';
+// -- ClaudeCode 2026-12-10 (follow-up round 2): ASCII-only, length-preserving lower case. String#toLowerCase can
+// LENGTHEN a string (a capital dotted I becomes two characters), so positions found in its result must never be
+// used on the original. Only A-Z change here, one character for one.
+export const asciiLower = (x: string): string => x.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
+/** The inbound domain from a configuration value: trimmed, ASCII lower case; blank or absent = the default. */
+export function inboundDomainFrom(raw: string | undefined): string {
+  const d = asciiLower((raw ?? '').trim());
+  return d || DEFAULT_INBOUND_DOMAIN;
+}
+export const LISTEN_INBOUND_DOMAIN = inboundDomainFrom(process.env.LSP_LISTEN_INBOUND_DOMAIN);
+export const escapeRe = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-// Both patterns are linear: a fixed literal, then exactly 48 hex characters, then a one-character lookahead.
 const HOOK_TOKEN_RE = /\/v1\/hooks\/([0-9a-f]{48})(?![0-9a-zA-Z])/g;
-const INBOUND_ADDR_RE = /(?<![0-9A-Za-z._%+-])([0-9a-f]{48})@inbound\.lifespace\.com(?!\.?[0-9A-Za-z-])/gi; // a trailing full stop is fine, a longer domain is not
-// What a masked value looks like, for the write refusal.
-export const MASKED_HOOK_RE = /\/v1\/hooks\/\*{4}/;
-export const MASKED_INBOUND_RE = /\*{4}[0-9a-f]{0,4}@inbound\.lifespace\.com/i;
+// What a masked value looks like, for the write refusal: 3 or more stars, or 3 or more percent-encoded stars
+// (%2A), where the token would be. Hand-edited forms count too.
+const STARS = '(?:\\*{3,}|(?:%2[aA]){3,})';
+export const MASKED_HOOK_RE = new RegExp(`\\/v1\\/hooks\\/${STARS}`, 'i');
+export const maskedInboundRe = (domain: string): RegExp => new RegExp(`${STARS}[0-9A-Za-z]{0,8}@${escapeRe(domain)}`, 'i');
+export const MASKED_INBOUND_RE = maskedInboundRe(LISTEN_INBOUND_DOMAIN);
+
+const isHex = (c: number) => (c >= 48 && c <= 57) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70);
+const isLocalChar = (c: number) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 46 || c === 95 || c === 37 || c === 43 || c === 45;
+const isDomainChar = (c: number) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 45;
+/** Every `<48 hex>@<inbound domain>` (exact local part, exact domain end) masked. One pass. */
+export function maskInboundAddresses(s: string, domain: string = LISTEN_INBOUND_DOMAIN): string {
+  const needle = `@${asciiLower(domain)}`;
+  const lower = asciiLower(s); // same length as s: every position below is valid on s
+  if (lower.length !== s.length) return s; // cannot happen (A-Z only); never index one string with another's positions
+  let from = 0;
+  let out = '';
+  let last = 0;
+  for (;;) {
+    const at = lower.indexOf(needle, from);
+    if (at < 0) break;
+    from = at + needle.length;
+    const end = at + needle.length;
+    // domain must end here: next char is not a domain char, or is a '.' not followed by one
+    const n1 = s.charCodeAt(end);
+    if (end < s.length && (isDomainChar(n1) || (n1 === 46 && end + 1 < s.length && isDomainChar(s.charCodeAt(end + 1))))) continue;
+    const start = at - 48;
+    if (start < 0) continue;
+    let ok = true;
+    for (let i = start; i < at; i++) if (!isHex(s.charCodeAt(i))) { ok = false; break; }
+    if (!ok || (start > 0 && isLocalChar(s.charCodeAt(start - 1)))) continue;
+    out += s.slice(last, start) + maskTok(s.slice(start, at)); // the domain text stays as written
+    last = at;
+  }
+  return last === 0 ? s : out + s.slice(last);
+}
 
 export function maskTok(t: string): string {
   return t.length < 12 ? TOKEN_MASK : `${TOKEN_MASK}${t.slice(-4)}`;
 }
 
-/** The two exact Listen shapes inside one string. Over the guard size: the hooks path only. */
+/** The two exact Listen shapes inside one string, any length. */
 export function maskShapes(s: string): string {
-  if (s.length > STRING_GUARD_BYTES) return s.includes('/v1/hooks/') ? s.replace(HOOK_TOKEN_RE, (_m, t: string) => `/v1/hooks/${maskTok(t)}`) : s;
-  let out = s.includes('/v1/hooks/') ? s.replace(HOOK_TOKEN_RE, (_m, t: string) => `/v1/hooks/${maskTok(t)}`) : s;
-  if (out.includes('@')) out = out.replace(INBOUND_ADDR_RE, (_m, t: string) => `${maskTok(t)}@${LISTEN_INBOUND_DOMAIN}`);
-  return out;
+  const out = s.includes('/v1/hooks/') ? s.replace(HOOK_TOKEN_RE, (_m, t: string) => `/v1/hooks/${maskTok(t)}`) : s;
+  return out.includes('@') ? maskInboundAddresses(out) : out;
 }
 
 // Walk and apply a per-object rule; strings get maskShapes. No depth cut (Flow answers are returned whole).
@@ -62,6 +104,9 @@ function listenRow(o: Record<string, unknown>): Record<string, unknown> {
     if (TOKEN_KEYS.has(nk)) { sawToken = true; touched = true; if (typeof v === 'string' && v) tok = v; continue; }
     if (nk === 'webhooktokenmasked') { upMasked = v; touched = true; continue; }
     if (nk === 'hastoken') { upHas = v; touched = true; continue; }
+    // -- ClaudeCode 2026-12-10 (mask follow-up): the secret label is never shown; only whether there is one (a caller
+    // who wrongly put a secret VALUE there would otherwise see it echoed).
+    if (nk === 'webhooksecretlabel') { out.has_webhook_secret = typeof v === 'string' && v.length > 0; continue; }
     if (nk === 'inboundaddress' && typeof v === 'string') {
       const at = v.lastIndexOf('@');
       const local = at > 0 ? v.slice(0, at) : v;
@@ -104,6 +149,22 @@ export function maskFlowAnswer(value: unknown): unknown {
     return { ...o, triggers: (o.triggers as unknown[]).map((t) => (t && typeof t === 'object' && !Array.isArray(t) ? flowTriggerRow(t as Record<string, unknown>) : t)) };
   }
   return out;
+}
+
+// -- ClaudeCode 2026-12-10 (mask follow-up): run answers (run, run_get, runs_list) also mask the VALUE of three exact
+// field names anywhere: webhookToken and webhook_token (a step that reads Listen's sources API puts a bare token
+// there) and inbound_url (its /v1/hooks/ segment, whatever its length). Every other field is untouched.
+function runFields(o: Record<string, unknown>): Record<string, unknown> {
+  if (!('webhookToken' in o) && !('webhook_token' in o) && !('inbound_url' in o)) return o;
+  const out: Record<string, unknown> = { ...o };
+  // -- ClaudeCode 2026-12-10 (follow-up round 2): only a value shaped like a Listen token (48 hex) is masked; any
+  // other value (short, a cursor, already masked) is left untouched.
+  for (const k of ['webhookToken', 'webhook_token'] as const) if (typeof out[k] === 'string' && /^[0-9a-fA-F]{48}$/.test(out[k] as string)) out[k] = maskTok(out[k] as string);
+  if (typeof out.inbound_url === 'string') out.inbound_url = (out.inbound_url as string).replace(/(\/v1\/hooks\/)([^/?#\s]+)/i, (_m, pre: string, seg: string) => `${pre}${/^\*{4}[^*]{0,4}$/.test(seg) ? seg : maskTok(seg)}`);
+  return out;
+}
+export function maskFlowRunAnswer(value: unknown): unknown {
+  return walk(maskFlowAnswer(value), runFields);
 }
 
 /** True when a value (e.g. a flow graph about to be saved) holds a masked hooks URL or inbound address. */
