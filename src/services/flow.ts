@@ -6,7 +6,15 @@
 // immutable once published (editing forks a new draft). Kept thin — the engine
 // and validation live in the service, not here.
 import type { ToolDef, ToolHandler } from '../types.js';
-import { call, okText } from '../client.js';
+import { call, okText, errText } from '../client.js';
+// -- ClaudeCode 2026-12-10 (mask source tokens, round 2): publish answers carry each webhook trigger's config
+// (webhook_token, inbound_url) and webhook.prod_url / test_url; runs carry the inbound envelope (recipient =
+// <token>@inbound…). -- round 3: every Flow answer goes through maskFlowAnswer, which touches ONLY the publish
+// answer's trigger rows and the two exact Listen shapes (a 48-hex hooks path, a 48-hex inbound address); a graph
+// comes back byte-identical otherwise. lsp_flow_write refuses a graph that holds a masked value.
+export const MASKED_WRITE_REFUSED =
+  'This flow holds a masked webhook address (****…). A masked value cannot be saved: put the real value back or remove it. Nothing was sent.';
+import { maskFlowAnswer as maskTokens, holdsMaskedValue } from '../mask-tokens.js';
 
 export const tools: ToolDef[] = [
   {
@@ -98,28 +106,31 @@ export const tools: ToolDef[] = [
 ];
 
 export const handlers: Record<string, ToolHandler> = {
-  lsp_flow_list: async () => okText(await call('flow', '/v1/flows', 'GET')),
+  lsp_flow_list: async () => okText(maskTokens(await call('flow', '/v1/flows', 'GET'))),
   lsp_flow_get: async (args) => {
     const { flow_key, app_id } = args as { flow_key: string; app_id?: string };
     const qs = app_id ? `?app_id=${encodeURIComponent(app_id)}` : '';
-    return okText(await call('flow', `/v1/flows/${encodeURIComponent(flow_key)}${qs}`, 'GET'));
+    return okText(maskTokens(await call('flow', `/v1/flows/${encodeURIComponent(flow_key)}${qs}`, 'GET')));
   },
-  lsp_flow_write: async (args) => okText(await call('flow', '/v1/flows', 'POST', args)),
+  lsp_flow_write: async (args) => {
+    if (holdsMaskedValue(args)) return errText(new Error(MASKED_WRITE_REFUSED)); // -- ClaudeCode 2026-12-10 (round 3)
+    return okText(maskTokens(await call('flow', '/v1/flows', 'POST', args)));
+  },
   lsp_flow_publish: async (args) => {
     const { flow_key, app_id } = args as { flow_key: string; app_id?: string };
     const qs = app_id ? `?app_id=${encodeURIComponent(app_id)}` : '';
-    return okText(await call('flow', `/v1/flows/${encodeURIComponent(flow_key)}/publish${qs}`, 'POST', {}));
+    return okText(maskTokens(await call('flow', `/v1/flows/${encodeURIComponent(flow_key)}/publish${qs}`, 'POST', {})));
   },
   lsp_flow_run: async (args) => {
     const { flow_key, ...body } = args as { flow_key: string } & Record<string, unknown>;
-    return okText(await call('flow', `/v1/flows/${encodeURIComponent(flow_key)}/run`, 'POST', body));
+    return okText(maskTokens(await call('flow', `/v1/flows/${encodeURIComponent(flow_key)}/run`, 'POST', body)));
   },
   lsp_flow_runs_list: async (args) => {
     const qs = new URLSearchParams(args as Record<string, string>).toString();
-    return okText(await call('flow', `/v1/runs${qs ? `?${qs}` : ''}`, 'GET'));
+    return okText(maskTokens(await call('flow', `/v1/runs${qs ? `?${qs}` : ''}`, 'GET')));
   },
   lsp_flow_run_get: async (args) => {
     const { run_id } = args as { run_id: string };
-    return okText(await call('flow', `/v1/runs/${encodeURIComponent(run_id)}`, 'GET'));
+    return okText(maskTokens(await call('flow', `/v1/runs/${encodeURIComponent(run_id)}`, 'GET')));
   },
 };
