@@ -1,6 +1,11 @@
 // -- ClaudeCode: Thin HTTPS client for LSP services. Resolves auth per-service, formats errors.
 import { SERVICES, authFor, type ServiceId } from './config.js';
 import { ensureReady, isTokenMode, refreshAccessToken } from './auth.js';
+import { maskTokens } from './mask-tokens.js'; // -- ClaudeCode 2026-12-10 (mask source tokens, round 2)
+
+// -- ClaudeCode 2026-12-10 (round 2): services whose replies can carry a Listen webhook token.
+const MASKED_SERVICES: ReadonlySet<string> = new Set(['listen', 'flow']);
+export const NON_JSON_ERROR = 'the service answered with a non-JSON body (not shown)';
 
 export async function call(
   service: ServiceId,
@@ -59,15 +64,24 @@ export async function call(
     }
   }
   if (!res.ok) {
-    const errMsg =
+    // -- ClaudeCode 2026-12-10 (mask source tokens, round 2): a raw non-JSON upstream body (an HTML error page,
+    // a proxy message, anything) is never returned whole: the status and a fixed line only.
+    const nonJson = text !== '' && typeof parsed === 'string';
+    const rawMsg =
       (parsed && typeof parsed === 'object' && 'error' in parsed
-        ? (parsed as { error: string }).error
-        : typeof parsed === 'string'
-          ? parsed
+        ? String((parsed as { error: unknown }).error)
+        : nonJson
+          ? NON_JSON_ERROR
           : text) || `HTTP ${res.status}`;
+    // -- ClaudeCode 2026-12-10 (round 2): Listen and Flow error replies go through the same token masking as
+    // their answers (message, path and the parsed body a tool may read).
+    const masks = MASKED_SERVICES.has(service);
+    const errMsg = masks ? String(maskTokens(rawMsg)) : rawMsg;
+    const shownPath = masks ? String(maskTokens(path)) : path;
+    const body = nonJson ? null : masks ? maskTokens(parsed) : parsed;
     // -- ClaudeCode 2026-11-13 (filter tools): the status and parsed answer ride on the
     // error (same message as before), so a tool can read a refusal's own fields.
-    throw Object.assign(new Error(`${method} ${service}${path} → ${res.status}: ${errMsg}`), { status: res.status, body: parsed });
+    throw Object.assign(new Error(`${method} ${service}${shownPath} → ${res.status}: ${errMsg}`), { status: res.status, body });
   }
   return parsed;
 }

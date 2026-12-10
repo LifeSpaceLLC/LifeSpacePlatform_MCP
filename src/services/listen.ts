@@ -5,45 +5,18 @@
 import type { ToolDef, ToolHandler } from '../types.js';
 import { call, okText } from '../client.js';
 
-// -- ClaudeCode 2026-12-10 (mask source tokens): a Listen webhook token is the whole capability (anyone who
-// holds it can post to /v1/hooks/<token>; for inbound_email it is the mail address). It must never land in
-// a model transcript. Every Listen tool that can return a source runs its answer through maskSourceTokens,
-// defensively, even if an older Listen still sends the full value: webhookToken / webhook_token become
-// has_token + webhook_token_masked (a fixed mask + the last 4), and the token inside inbound_url /
-// inbound_address is masked the same way. Any other string holding a /v1/hooks/<token> path is masked too.
-export const TOKEN_MASK = '****';
+// -- ClaudeCode 2026-12-10 (mask source tokens): a Listen webhook token is the whole capability and must never
+// land in a model transcript. Every Listen tool's answer goes through the shared helper (../mask-tokens.ts);
+// call() masks Listen's error replies the same way.
+import { maskTokens, TOKEN_MASK } from '../mask-tokens.js';
+export { TOKEN_MASK };
+export const maskSourceTokens = (v: unknown): unknown => maskTokens(v);
 export const SOURCE_TOKEN_NOTE =
   'The webhook token (and the inbound URL or address built from it) is kept out of this transcript on purpose. ' +
   'The full URL is shown in Admin\'s Listen page when the source is created and when its token is rotated.'; // -- ClaudeCode 2026-12-10 (PR 69 review): no pointer to a route that is not live
-const maskTok = (t: string): string => `${TOKEN_MASK}${t.slice(-4)}`;
-const HOOK_PATH = /(\/v1\/hooks\/)([^/?#\s"]+)/g;
-const TOKEN_KEYS = new Set(['webhookToken', 'webhook_token']);
-
-function maskString(key: string, v: string): string {
-  if (key === 'inbound_address' || key === 'inboundAddress') {
-    const at = v.lastIndexOf('@');
-    return at > 0 ? `${maskTok(v.slice(0, at))}${v.slice(at)}` : maskTok(v);
-  }
-  return v.replace(HOOK_PATH, (_m, pre: string, tok: string) => `${pre}${tok.startsWith(TOKEN_MASK) ? tok : maskTok(tok)}`);
-}
-
-export function maskSourceTokens(value: unknown, key = ''): unknown {
-  if (Array.isArray(value)) return value.map((v) => maskSourceTokens(v));
-  if (typeof value === 'string') return maskString(key, value);
-  if (!value || typeof value !== 'object') return value;
-  const out: Record<string, unknown> = {};
-  let sawToken = false;
-  let tokenValue: unknown = null;
-  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    if (TOKEN_KEYS.has(k)) { sawToken = true; if (typeof v === 'string' && v) tokenValue = v; continue; }
-    out[k] = maskSourceTokens(v, k);
-  }
-  if (sawToken) {
-    if (!('has_token' in out)) out.has_token = typeof tokenValue === 'string';
-    if (!('webhook_token_masked' in out)) out.webhook_token_masked = typeof tokenValue === 'string' ? maskTok(tokenValue) : null;
-  }
-  return out;
-}
+// -- ClaudeCode 2026-12-10 (round 2): list_tags forwards ONLY the arguments in its schema (an `include=record`
+// passed through would return each record's envelope, whose recipient is the <token>@inbound address).
+export const LIST_TAGS_ARGS = ['consumer_key', 'since', 'tag', 'limit'] as const;
 
 export const tools: ToolDef[] = [
   {
@@ -130,24 +103,27 @@ export const tools: ToolDef[] = [
 ];
 
 export const handlers: Record<string, ToolHandler> = {
-  // -- ClaudeCode 2026-12-10 (mask source tokens): both tools that return a source are masked in the tool.
-  lsp_listen_list_sources: async () => okText(maskSourceTokens(await call('listen', '/v1/sources', 'GET'))),
+  // -- ClaudeCode 2026-12-10 (mask source tokens, round 2): every Listen tool answer is masked in the tool.
+  lsp_listen_list_sources: async () => okText(maskTokens(await call('listen', '/v1/sources', 'GET'))),
   lsp_listen_register_source: async (args) => {
-    const made = maskSourceTokens(await call('listen', '/v1/sources', 'POST', args));
+    const made = maskTokens(await call('listen', '/v1/sources', 'POST', args));
     const masked = made && typeof made === 'object' && !Array.isArray(made) && (made as Record<string, unknown>).has_token === true;
     return okText(masked ? { ...(made as Record<string, unknown>), note: SOURCE_TOKEN_NOTE } : made);
   },
   lsp_listen_connect_source: async (args) => {
     const { source_id } = args as { source_id: string };
-    return okText(await call('listen', `/v1/oauth/gmail/start?source_id=${encodeURIComponent(source_id)}`, 'GET'));
+    return okText(maskTokens(await call('listen', `/v1/oauth/gmail/start?source_id=${encodeURIComponent(source_id)}`, 'GET')));
   },
-  lsp_listen_register_consumer: async (args) => okText(await call('listen', '/v1/consumers', 'POST', args)),
+  lsp_listen_register_consumer: async (args) => okText(maskTokens(await call('listen', '/v1/consumers', 'POST', args))),
   lsp_listen_list_tags: async (args) => {
-    const qs = new URLSearchParams(args as Record<string, string>).toString();
-    return okText(await call('listen', `/v1/tags${qs ? `?${qs}` : ''}`, 'GET'));
+    const a = (args ?? {}) as Record<string, unknown>;
+    const q = new URLSearchParams();
+    for (const k of LIST_TAGS_ARGS) if (a[k] !== undefined && a[k] !== null) q.set(k, String(a[k]));
+    const qs = q.toString();
+    return okText(maskTokens(await call('listen', `/v1/tags${qs ? `?${qs}` : ''}`, 'GET')));
   },
   lsp_listen_replay: async (args) => {
     const { source_id, ...body } = args as { source_id: string } & Record<string, unknown>;
-    return okText(await call('listen', `/v1/sources/${source_id}/replay`, 'POST', body));
+    return okText(maskTokens(await call('listen', `/v1/sources/${source_id}/replay`, 'POST', body)));
   },
 };
