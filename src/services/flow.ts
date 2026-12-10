@@ -6,11 +6,15 @@
 // immutable once published (editing forks a new draft). Kept thin — the engine
 // and validation live in the service, not here.
 import type { ToolDef, ToolHandler } from '../types.js';
-import { call, okText } from '../client.js';
+import { call, okText, errText } from '../client.js';
 // -- ClaudeCode 2026-12-10 (mask source tokens, round 2): publish answers carry each webhook trigger's config
 // (webhook_token, inbound_url) and webhook.prod_url / test_url; runs carry the inbound envelope (recipient =
-// <token>@inbound…). Every Flow tool answer goes through the shared helper.
-import { maskTokens } from '../mask-tokens.js';
+// <token>@inbound…). -- round 3: every Flow answer goes through maskFlowAnswer, which touches ONLY the publish
+// answer's trigger rows and the two exact Listen shapes (a 48-hex hooks path, a 48-hex inbound address); a graph
+// comes back byte-identical otherwise. lsp_flow_write refuses a graph that holds a masked value.
+export const MASKED_WRITE_REFUSED =
+  'This flow holds a masked webhook address (****…). A masked value cannot be saved: put the real value back or remove it. Nothing was sent.';
+import { maskFlowAnswer as maskTokens, holdsMaskedValue } from '../mask-tokens.js';
 
 export const tools: ToolDef[] = [
   {
@@ -108,7 +112,10 @@ export const handlers: Record<string, ToolHandler> = {
     const qs = app_id ? `?app_id=${encodeURIComponent(app_id)}` : '';
     return okText(maskTokens(await call('flow', `/v1/flows/${encodeURIComponent(flow_key)}${qs}`, 'GET')));
   },
-  lsp_flow_write: async (args) => okText(maskTokens(await call('flow', '/v1/flows', 'POST', args))),
+  lsp_flow_write: async (args) => {
+    if (holdsMaskedValue(args)) return errText(new Error(MASKED_WRITE_REFUSED)); // -- ClaudeCode 2026-12-10 (round 3)
+    return okText(maskTokens(await call('flow', '/v1/flows', 'POST', args)));
+  },
   lsp_flow_publish: async (args) => {
     const { flow_key, app_id } = args as { flow_key: string; app_id?: string };
     const qs = app_id ? `?app_id=${encodeURIComponent(app_id)}` : '';

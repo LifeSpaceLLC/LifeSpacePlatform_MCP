@@ -1,7 +1,7 @@
 // -- ClaudeCode: Thin HTTPS client for LSP services. Resolves auth per-service, formats errors.
 import { SERVICES, authFor, type ServiceId } from './config.js';
 import { ensureReady, isTokenMode, refreshAccessToken } from './auth.js';
-import { maskTokens } from './mask-tokens.js'; // -- ClaudeCode 2026-12-10 (mask source tokens, round 2)
+import { maskListenAnswer, maskFlowAnswer } from './mask-tokens.js'; // -- ClaudeCode 2026-12-10 (mask source tokens, round 2/3)
 
 // -- ClaudeCode 2026-12-10 (round 2): services whose replies can carry a Listen webhook token.
 const MASKED_SERVICES: ReadonlySet<string> = new Set(['listen', 'flow']);
@@ -76,9 +76,10 @@ export async function call(
     // -- ClaudeCode 2026-12-10 (round 2): Listen and Flow error replies go through the same token masking as
     // their answers (message, path and the parsed body a tool may read).
     const masks = MASKED_SERVICES.has(service);
-    const errMsg = masks ? String(maskTokens(rawMsg)) : rawMsg;
-    const shownPath = masks ? String(maskTokens(path)) : path;
-    const body = nonJson ? null : masks ? maskTokens(parsed) : parsed;
+    const mask = service === 'listen' ? maskListenAnswer : maskFlowAnswer; // -- round 3: the same known places as the answers
+    const errMsg = masks ? String(mask(rawMsg)) : rawMsg;
+    const shownPath = masks ? String(mask(path)) : path;
+    const body = nonJson ? null : masks ? mask(parsed) : parsed;
     // -- ClaudeCode 2026-11-13 (filter tools): the status and parsed answer ride on the
     // error (same message as before), so a tool can read a refusal's own fields.
     throw Object.assign(new Error(`${method} ${service}${shownPath} → ${res.status}: ${errMsg}`), { status: res.status, body });
