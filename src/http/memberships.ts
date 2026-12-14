@@ -318,3 +318,41 @@ export async function roleOnTenant(email: string, tenantId: string): Promise<str
   ]);
   return roleFromRows(rows, email, tenantId, ancestors);
 }
+
+// ---------------------------------------------------------------------------
+// ClaudeCode 2026-12-14 — WHO MAY MANAGE A REGISTRATION, as a row rule.
+//
+// The registrations API (registrations-api.ts requireAdmin + callerScope) lets a
+// caller create or revoke a registration for tenant T when their Trust role is one
+// of ADMIN_ROLES and T is their own tenant or beneath it. Reconnect asks the same
+// question about a person who just signed in through Google, where there is no
+// JWT role to read, so it is answered from the same trust_app_roles rows the seat
+// rule above reads: an ADMIN_ROLES row (exact address or `*@domain`, any app) on
+// T itself or on any ancestor of T. Nobody passes this who could not already have
+// issued a new registration for T.
+export const ADMIN_ROLES: ReadonlySet<string> = new Set(['admin', 'super_admin', 'tenant_admin']);
+
+/** Pure, so it can be unit-tested without a database. */
+export function holdsAdminOn(
+  rows: SeatRow[],
+  email: string,
+  tenantId: string,
+  ancestorIds: Set<string>,
+): boolean {
+  const lower = email.trim().toLowerCase();
+  if (!lower) return false;
+  const domain = lower.split('@')[1];
+  const wildcard = domain ? `*@${domain}` : null;
+  for (const r of rows) {
+    const e = (r.email ?? '').trim().toLowerCase();
+    if (e !== lower && (wildcard === null || e !== wildcard)) continue;
+    if (!ADMIN_ROLES.has(r.role)) continue;
+    if (r.tenantId === tenantId || ancestorIds.has(r.tenantId)) return true;
+  }
+  return false;
+}
+
+/** Every trust_app_roles row this address could match — the loader the seat rule uses. */
+export function seatRowsFor(email: string): Promise<SeatRow[]> {
+  return seatRowLoader(email);
+}
