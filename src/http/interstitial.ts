@@ -198,6 +198,14 @@ export function renderInterstitial(o: InterstitialOptions): string {
       ? ''
       : `<p class="stop">${esc(st!.blurb)}</p>`;
 
+  // ClaudeCode 2026-12-14 (review of PR 71, item 1) — on a REGISTERED page, say
+  // where the sign-in code goes (derived from the client's redirect address,
+  // never from anything the caller typed). This is the page a Reconnect lands on
+  // before any code is issued, so the person sees the destination and confirms it.
+  const destination = summary && summary.status === 'active' && o.origin
+    ? `<p class="dest">The sign-in goes back to <b>${esc(o.origin)}</b>.</p>`
+    : '';
+
   const button = canContinue
     ? `<a class="btn" href="${esc(o.continueUrl)}">Continue with Google</a>`
     : '<span class="btn btn-disabled" aria-disabled="true">Continue with Google</span>';
@@ -206,6 +214,7 @@ export function renderInterstitial(o: InterstitialOptions): string {
     ${headline}
     <p class="line">${line1}</p>
     ${line2 ? `<p class="line">${line2}</p>` : ''}
+    ${destination}
     ${notice}
     ${button}
     <p class="footer-line"><a href="#" id="copybtn" class="copy">Wrong browser? Copy this link and open it there.</a></p>

@@ -24,6 +24,7 @@
 // preserved exactly), deduped, tenant NAMES shown.
 import { sql } from './db.js';
 import { getSubtreeTree, getAncestorIds, type TenantNode } from './tenants.js';
+import { acceptedAudiences } from './token-gate.js'; // ClaudeCode 2026-12-14 — the apps create accepts
 
 /** One trust_app_roles row for this identity on the Connect app. */
 export interface Membership {
@@ -332,22 +333,35 @@ export async function roleOnTenant(email: string, tenantId: string): Promise<str
 // issued a new registration for T.
 export const ADMIN_ROLES: ReadonlySet<string> = new Set(['admin', 'super_admin', 'tenant_admin']);
 
-/** Pure, so it can be unit-tested without a database. */
+/** Pure, so it can be unit-tested without a database.
+ *
+ *  ClaudeCode 2026-12-14 (review of PR 71, item 3) — no wider than create:
+ *   (a) per tenant, the person's EXACT-address rows decide; a `*@domain` grant is
+ *       consulted only when they hold no exact row on that tenant (Trust's own
+ *       resolution order, mirrored by dbResolveMemberships above);
+ *   (b) only rows on the apps whose tokens the create route accepts with
+ *       CONNECT_TOKEN_STRICT on — Platform and Connect (token-gate.acceptedAudiences).
+ *       A row with no app id never counts. */
 export function holdsAdminOn(
   rows: SeatRow[],
   email: string,
   tenantId: string,
   ancestorIds: Set<string>,
+  apps: Set<string> = acceptedAudiences(),
 ): boolean {
   const lower = email.trim().toLowerCase();
   if (!lower) return false;
   const domain = lower.split('@')[1];
   const wildcard = domain ? `*@${domain}` : null;
-  for (const r of rows) {
-    const e = (r.email ?? '').trim().toLowerCase();
-    if (e !== lower && (wildcard === null || e !== wildcard)) continue;
-    if (!ADMIN_ROLES.has(r.role)) continue;
-    if (r.tenantId === tenantId || ancestorIds.has(r.tenantId)) return true;
+  const onApp = rows.filter((r) => !!r.appId && apps.has(r.appId.trim().toLowerCase()));
+  const tenants = [tenantId, ...ancestorIds];
+  for (const t of tenants) {
+    const here = onApp.filter((r) => r.tenantId === t);
+    const exact = here.filter((r) => (r.email ?? '').trim().toLowerCase() === lower);
+    const deciding = exact.length > 0
+      ? exact
+      : here.filter((r) => wildcard !== null && (r.email ?? '').trim().toLowerCase() === wildcard);
+    if (deciding.some((r) => ADMIN_ROLES.has(r.role))) return true;
   }
   return false;
 }

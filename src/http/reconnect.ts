@@ -22,12 +22,14 @@
 //            tenant or an ancestor of it — the people who could already issue a
 //            new registration for it, so this adds no privilege;
 //      and the registration was not revoked with block_reconnect.
-//   5. Allowed → the SAME registration id is revived and the normal registered
-//      sign-in carries on, so the waiting MCP client gets its code in this pass.
+//   5. Allowed → the SAME registration id is revived, and the browser is sent
+//      back to the normal registered sign-in page, which names where the sign-in
+//      code goes; the person confirms with Continue as usual (review item 1: a
+//      revive never issues a code by itself).
 //      Refused → renderReconnectRefused(), one fixed page whatever the reason.
 //   6. Every attempt, either way, leaves one connect_registration_reconnect line.
 import { SHELL, esc } from './ui.js';
-import { holdsAdminOn, seatRowsFor, type SeatRow } from './memberships.js';
+import { holdsAdminOn, holdsSeat, seatRowsFor, type SeatRow } from './memberships.js';
 import { getAncestorIds } from './tenants.js';
 import { clipForLog } from './token-gate.js';
 import { getReconnectRecord, reviveRegistration, type ReconnectRecord } from './registrations.js';
@@ -70,6 +72,7 @@ export function recordReconnect(fields: {
   result: ReconnectResult;
   reason: string;
   clientAddr: string | null | undefined;
+  ua?: string | null;
   via: 'authorize' | 'start';
 }): void {
   console.log(JSON.stringify({
@@ -79,6 +82,7 @@ export function recordReconnect(fields: {
     result: fields.result,
     reason: clipForLog(fields.reason, 40),
     client_addr: clipForLog(fields.clientAddr ?? null, 64),
+    ua: clipForLog(fields.ua ?? null, 160), // ClaudeCode 2026-12-14 (review item 7)
     via: fields.via,
   }));
 }
@@ -107,11 +111,11 @@ function isLive(r: ReconnectRecord): boolean {
 export async function attemptReconnect(
   registrationId: string,
   email: string,
-  ctx: { clientAddr: string | null | undefined; via: 'authorize' | 'start' },
+  ctx: { clientAddr: string | null | undefined; ua?: string | null; via: 'authorize' | 'start' },
 ): Promise<ReconnectOutcome> {
   const s = store;
   const done = (result: ReconnectResult, reason: string): ReconnectOutcome => {
-    recordReconnect({ registrationId, email, result, reason, clientAddr: ctx.clientAddr, via: ctx.via });
+    recordReconnect({ registrationId, email, result, reason, clientAddr: ctx.clientAddr, ua: ctx.ua, via: ctx.via });
     return { result, reason };
   };
   try {
@@ -121,6 +125,10 @@ export async function attemptReconnect(
     if (!sameAddress(email, reg.intendedEmail)) return done('refused', 'not_intended_email');
     const [rows, ancestors] = await Promise.all([s.seatRows(email), s.ancestors(reg.tenantId)]);
     if (!holdsAdminOn(rows, email, reg.tenantId, ancestors)) return done('refused', 'not_admin');
+    // ClaudeCode 2026-12-14 (review item 4) — the sign-in that follows refuses
+    // anyone without a SEAT (memberships.holdsSeat). Check it BEFORE reviving, so a
+    // revive never leaves the registration active with a person who cannot use it.
+    if (!holdsSeat(rows, email, reg.tenantId, ancestors)) return done('refused', 'no_seat');
     if (isLive(reg)) return done('already_active', 'already_active');
     if (!(await s.revive(registrationId))) return done('refused', 'revive_not_applied');
     return done('revived', reg.revokedAt ? 'was_revoked' : 'was_expired');
@@ -141,11 +149,16 @@ export function renderReconnectPage(o: {
   action: string;      // POST target — /oauth/reconnect
   state: string;       // per-transaction CSRF value, checked against the server-held copy
   copyUrl?: string;    // the same sign-in link, for the "wrong browser" escape
+  /** ClaudeCode 2026-12-14 (review item 1) — where the sign-in code will go
+   *  (describeOrigin of the client's redirect address). Absent on the start page,
+   *  which has no client. */
+  destination?: string;
 }): string {
   const headline = o.status === 'expired' ? 'This connection has expired' : 'This connection was turned off';
   return SHELL('LifeSpace Connect', `
     <h1>${esc(headline)}</h1>
     <p class="sub">If it is yours, sign in with Google to turn it back on.</p>
+    ${o.destination ? `<p class="line">After sign-in, the connection goes to <b>${esc(o.destination)}</b>. If you did not start this, close this tab.</p>` : ''}
     <form method="POST" action="${esc(o.action)}">
       <input type="hidden" name="reconnect_state" value="${esc(o.state)}">
       <button class="btn" type="submit">Reconnect</button>

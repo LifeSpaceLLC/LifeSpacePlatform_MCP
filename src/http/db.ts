@@ -141,12 +141,14 @@ export const DDL: string[] = [
   // refused. NULL / false = Reconnect allowed (the default).
   `ALTER TABLE ls_connect_registrations ADD COLUMN IF NOT EXISTS block_reconnect boolean`,
 
-  // ClaudeCode 2026-12-14 — WHO REVOKED IT, AND WHY. Stamped by
-  // POST /connect/v1/registrations/:id/revoke with the caller's address and the
-  // optional `reason` from the body (when = revoked_at). Shown in the ADMIN list
+  // ClaudeCode 2026-12-14 — WHO REVOKED IT, WHEN, AND WHY. Stamped by
+  // POST /connect/v1/registrations/:id/revoke with the caller's address, the time
+  // and the optional `reason` from the body. A Reconnect revive clears revoked_at
+  // but never these, so the last revoke stays on record. Shown in the ADMIN list
   // only; the public summary never carries them.
-  `ALTER TABLE ls_connect_registrations ADD COLUMN IF NOT EXISTS revoked_by text`,
-  `ALTER TABLE ls_connect_registrations ADD COLUMN IF NOT EXISTS revoke_reason text`,
+  `ALTER TABLE ls_connect_registrations ADD COLUMN IF NOT EXISTS last_revoked_by text`,
+  `ALTER TABLE ls_connect_registrations ADD COLUMN IF NOT EXISTS last_revoke_reason text`,
+  `ALTER TABLE ls_connect_registrations ADD COLUMN IF NOT EXISTS last_revoked_at timestamptz`,
 ];
 
 export async function applySchema(): Promise<void> {

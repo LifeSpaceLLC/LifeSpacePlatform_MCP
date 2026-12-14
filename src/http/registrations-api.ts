@@ -85,7 +85,14 @@ function requireAdmin(req: Request, res: Response): Caller | undefined {
 // -- ClaudeCode 2026-11-28 (H2 review follow-up): the same cleaner as token-gate.ts (also strips U+2028 / U+2029).
 const clipLog = (v: unknown, n = 120): string | null => clipForLog(v, n);
 // -- ClaudeCode 2026-11-28 (H2 review): the address is req.ip with trust proxy true (left-most entry).
-export function recordFullRead(req: Pick<Request, 'headers'> & { ip?: string }, caller: Caller, full: RegistrationSummary, via: 'summary' | 'revoke' = 'summary'): void {
+export function recordFullRead(
+  req: Pick<Request, 'headers'> & { ip?: string },
+  caller: Caller,
+  full: RegistrationSummary,
+  via: 'summary' | 'revoke' = 'summary',
+  // ClaudeCode 2026-12-14 (review item 2) — the revoke line also carries the reason and the block flag.
+  revoke?: { blockReconnect: boolean; reason: string | null },
+): void {
   console.log(JSON.stringify({
     event: 'connect_registration_full_read',
     caller_email: clipLog(caller.email, 254),
@@ -93,6 +100,7 @@ export function recordFullRead(req: Pick<Request, 'headers'> & { ip?: string }, 
     tenant_id: clipLog(full.tenant?.id, 64),
     registration_id: clipLog((full as { registration_id?: string }).registration_id, 64),
     via,
+    ...(revoke ? { block_reconnect: revoke.blockReconnect, revoke_reason: clipLog(revoke.reason, 500) } : {}),
     client_addr: clipLog(req.ip, 64),
     ua: clipLog(req.headers['user-agent'], 160),
   }));
@@ -137,6 +145,7 @@ function shape(r: Awaited<ReturnType<typeof listRegistrations>>[number]) {
     revoked_at: r.revokedAt,
     revoked_by: r.revokedBy ?? null,       // ClaudeCode 2026-12-14 — admin list only
     revoke_reason: r.revokeReason ?? null,
+    last_revoked_at: r.lastRevokedAt ?? null, // survives a Reconnect revive
     last_used_at: r.lastUsedAt,
     resource_url: resourceUrl(r.registrationId),
     sign_in_url: authorizeUrlFor(r.registrationId),
@@ -259,7 +268,7 @@ export function mountRegistrationsApi(app: Express, deps: Partial<RegistrationsA
     const reasonText = typeof body.reason === 'string' ? body.reason.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 500) : '';
     try {
       const done = await revoke(id, await scopeOf(caller), {
-        blockReconnect,
+        blockReconnect: body.block_reconnect === undefined ? undefined : blockReconnect, // absent = leave as is
         revokedBy: caller.email || null,
         reason: reasonText || null,
       });
@@ -269,12 +278,13 @@ export function mountRegistrationsApi(app: Express, deps: Partial<RegistrationsA
       }
       // -- ClaudeCode 2026-11-28 (H2 review): the revoke answer is the FULL record (seat roster) — record it too.
       const fullAfter = await summaryOf(id);
-      recordFullRead(req, caller, fullAfter, 'revoke');
+      recordFullRead(req, caller, fullAfter, 'revoke', { blockReconnect: done.blockReconnect, reason: done.revokeReason });
       res.json({ // ClaudeCode 2026-12-14 — the admin's own answer; never the public summary
         ...fullAfter,
         block_reconnect: done.blockReconnect,
         revoked_by: done.revokedBy,
         revoke_reason: done.revokeReason,
+        last_revoked_at: done.lastRevokedAt,
       });
     } catch {
       res.status(500).json({ error: 'Could not revoke the registration' });

@@ -150,7 +150,7 @@ test('H2 review: the revoke route records its full-record answer (via: revoke), 
   assert.equal(l.client_addr, '198.51.100.10');
   const { readFileSync } = await import('node:fs');
   const api = readFileSync(new URL('./registrations-api.ts', import.meta.url), 'utf8');
-  assert.ok(api.includes("recordFullRead(req, caller, fullAfter, 'revoke');"));
+  assert.ok(api.includes("recordFullRead(req, caller, fullAfter, 'revoke'")); // ClaudeCode 2026-12-14: now also passes reason + block flag
   const ui = readFileSync(new URL('./ui.ts', import.meta.url), 'utf8');
   assert.ok(ui.includes('.signedin{'));
 });

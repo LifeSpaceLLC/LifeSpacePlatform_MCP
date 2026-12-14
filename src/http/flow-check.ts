@@ -115,11 +115,11 @@ for (const gone of ['Requested by', 'Requesting tool', 'What it gets', 'Next ste
 }
 assert('no auto-redirect (no meta refresh / location assignment)',
   !/http-equiv=["']refresh/i.test(authorize.html) && !/location\s*(\.href)?\s*=/.test(authorize.html));
-assert('connect_txn cookie set', authorize.cookies.some((c) => c.startsWith('connect_txn=')));
+assert('connect_txn cookie set', authorize.cookies.some((c) => c.startsWith('__Host-connect_txn='))); // ClaudeCode 2026-12-14: __Host- prefix
 
 // Continue — the cookie the interstitial got back is what carries the request.
 const cookieHeader = authorize.cookies[0] ?? '';
-const txn = /connect_txn=(.+)$/.exec(cookieHeader)?.[1] ?? '';
+const txn = /__Host-connect_txn=(.+)$/.exec(cookieHeader)?.[1] ?? ''; // ClaudeCode 2026-12-14
 console.log(`\n(OAuth request held server-side under connect_txn ${txn.slice(0, 8)}… — value never printed in full)`);
 
 const { res: goRes, out: cont } = stubRes({ headers: { cookie: cookieHeader } });

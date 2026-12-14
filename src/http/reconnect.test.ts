@@ -32,6 +32,8 @@ const CHILD = 'a0000000-0000-4000-8000-000000000002';
 const OTHER = 'a0000000-0000-4000-8000-000000000004';
 const REG = '22222222-2222-4222-8222-222222222222';
 const OWNER = 'owner@example.com';
+const APP = 'c0000000-0000-4000-8000-00000000c0a1'; // the (made-up) Connect app id set above
+const UA = 'mcp-remote/0.1 test';
 const TENANT_NAME = 'Child Co';
 
 let rec: Rec | undefined;
@@ -39,7 +41,7 @@ let rows: SeatRow[];
 let revived: string[];
 let throwOnLoad = false;
 
-function reset(over: Partial<Rec> = {}, seat: SeatRow[] = [{ email: OWNER, role: 'admin', tenantId: CHILD }]) {
+function reset(over: Partial<Rec> = {}, seat: SeatRow[] = [{ email: OWNER, role: 'admin', tenantId: CHILD, appId: APP }]) {
   rec = {
     registrationId: REG, tenantId: CHILD, intendedEmail: OWNER,
     revokedAt: '2026-12-01T00:00:00.000Z', expiresAt: null, blockReconnect: false, ...over,
@@ -79,16 +81,16 @@ function capture<T>(fn: () => Promise<T>): Promise<{ value: T; lines: any[] }> {
     .finally(() => { console.log = orig; console.error = origErr; });
 }
 
-interface Out { status: number; html: string; redirect?: string; cookies: string[] }
+interface Out { status: number; html: string; redirect?: string; cookies: string[]; cookieOpts: any[] }
 function stubRes(): { res: any; out: Out } {
-  const out: Out = { status: 200, html: '', cookies: [] };
+  const out: Out = { status: 200, html: '', cookies: [], cookieOpts: [] };
   const res = {
     headersSent: false,
     status(c: number) { out.status = c; return this; },
     type() { return this; },
     send(b: string) { out.html = b; return this; },
     redirect(c: number, u: string) { out.status = c; out.redirect = u; return this; },
-    cookie(n: string, v: string) { out.cookies.push(`${n}=${v}`); return this; },
+    cookie(n: string, v: string, o: unknown) { out.cookies.push(`${n}=${v}`); out.cookieOpts.push(o); return this; },
     clearCookie() { return this; },
   };
   return { res, out };
@@ -104,11 +106,11 @@ async function startFlow(email: string) {
   const cookie = page.out.cookies[0];
   const state = /name="reconnect_state" value="([0-9a-f]+)"/.exec(page.out.html)![1];
   const post = stubRes();
-  await provider.handleReconnect({ headers: { cookie }, body: { reconnect_state: state }, ip: IP } as any, post.res);
+  await provider.handleReconnect({ headers: { cookie, 'user-agent': UA }, body: { reconnect_state: state }, ip: IP } as any, post.res);
   assert.equal(post.out.status, 303);
   assert.ok(post.out.redirect!.startsWith('https://trust.example/auth/google?'), 'the same Trust Google sign-in');
   const cb = stubRes();
-  const { lines } = await capture(() => provider.handleTrustCallback({ headers: { cookie }, query: { sso_code: email }, ip: IP } as any, cb.res));
+  const { lines } = await capture(() => provider.handleTrustCallback({ headers: { cookie, 'user-agent': UA }, query: { sso_code: email }, ip: IP } as any, cb.res));
   return { page: page.out, cb: cb.out, lines: lines.filter((l) => l.event === 'connect_registration_reconnect') };
 }
 
@@ -117,26 +119,34 @@ beforeEach(() => reset());
 // ── the decision ──────────────────────────────────────────────────────────────
 
 test('revive allowed: intended address (any case) + admin on the tenant → revived, same id, one audit line', async () => {
-  const { value, lines } = await capture(() => attemptReconnect(REG, 'OWNER@Example.com', { clientAddr: IP, via: 'authorize' }));
+  const { value, lines } = await capture(() => attemptReconnect(REG, 'OWNER@Example.com', { clientAddr: IP, ua: UA, via: 'authorize' }));
   assert.equal(value.result, 'revived');
   assert.deepEqual(revived, [REG]);
   assert.equal(lines.length, 1);
   assert.deepEqual(
-    { e: lines[0].event, r: lines[0].registration_id, m: lines[0].email, res: lines[0].result, a: lines[0].client_addr },
-    { e: 'connect_registration_reconnect', r: REG, m: OWNER, res: 'revived', a: IP },
+    { e: lines[0].event, r: lines[0].registration_id, m: lines[0].email, res: lines[0].result, a: lines[0].client_addr, ua: lines[0].ua },
+    { e: 'connect_registration_reconnect', r: REG, m: OWNER, res: 'revived', a: IP, ua: UA },
   );
 });
 
-test('revive allowed through an admin or tenant_admin row on an ANCESTOR', async () => {
-  for (const role of ['admin', 'super_admin', 'tenant_admin']) {
-    reset({}, [{ email: OWNER, role, tenantId: ROOT }]);
+test('revive allowed through an admin or super_admin row on an ANCESTOR, or tenant_admin on the tenant itself', async () => {
+  for (const [role, t] of [['admin', ROOT], ['super_admin', PARENT], ['tenant_admin', CHILD]] as const) {
+    reset({}, [{ email: OWNER, role, tenantId: t, appId: APP }]);
     const { value } = await capture(() => attemptReconnect(REG, OWNER, { clientAddr: IP, via: 'authorize' }));
-    assert.equal(value.result, 'revived', role);
+    assert.equal(value.result, 'revived', `${role}@${t}`);
   }
 });
 
+test('review item 4: no revive for someone the seat check would then refuse (tenant_admin only ABOVE the tenant)', async () => {
+  reset({}, [{ email: OWNER, role: 'tenant_admin', tenantId: ROOT, appId: APP }]);
+  const { value } = await capture(() => attemptReconnect(REG, OWNER, { clientAddr: IP, via: 'authorize' }));
+  assert.equal(value.result, 'refused');
+  assert.equal(value.reason, 'no_seat');
+  assert.deepEqual(revived, [], 'the registration stays off');
+});
+
 test('wrong email refused, even when that address is an admin of the tenant', async () => {
-  reset({}, [{ email: 'boss@example.com', role: 'super_admin', tenantId: ROOT }]);
+  reset({}, [{ email: 'boss@example.com', role: 'super_admin', tenantId: ROOT , appId: APP }]);
   const { value, lines } = await capture(() => attemptReconnect(REG, 'boss@example.com', { clientAddr: IP, via: 'authorize' }));
   assert.equal(value.result, 'refused');
   assert.deepEqual(revived, []);
@@ -145,7 +155,7 @@ test('wrong email refused, even when that address is an admin of the tenant', as
 });
 
 test('non-admin refused: a user seat on the tenant, or admin on an unrelated tenant', async () => {
-  for (const seat of [[{ email: OWNER, role: 'user', tenantId: CHILD }], [{ email: OWNER, role: 'admin', tenantId: OTHER }], []]) {
+  for (const seat of [[{ email: OWNER, role: 'user', tenantId: CHILD , appId: APP }], [{ email: OWNER, role: 'admin', tenantId: OTHER , appId: APP }], []]) {
     reset({}, seat);
     const { value } = await capture(() => attemptReconnect(REG, OWNER, { clientAddr: IP, via: 'authorize' }));
     assert.equal(value.result, 'refused');
@@ -169,11 +179,37 @@ test('expired path: an expired (not revoked) registration is revived too', async
 
 test('holdsAdminOn is the admin-role rule: on the tenant or above it, never below or beside', () => {
   const anc = new Set([PARENT, ROOT]);
-  assert.ok(holdsAdminOn([{ email: OWNER, role: 'tenant_admin', tenantId: CHILD }], OWNER, CHILD, anc));
-  assert.ok(holdsAdminOn([{ email: '*@example.com', role: 'admin', tenantId: PARENT }], OWNER, CHILD, anc));
-  assert.ok(!holdsAdminOn([{ email: OWNER, role: 'user', tenantId: CHILD }], OWNER, CHILD, anc));
-  assert.ok(!holdsAdminOn([{ email: OWNER, role: 'admin', tenantId: OTHER }], OWNER, CHILD, anc));
-  assert.ok(!holdsAdminOn([{ email: 'x@example.com', role: 'admin', tenantId: CHILD }], OWNER, CHILD, anc));
+  assert.ok(holdsAdminOn([{ email: OWNER, role: 'tenant_admin', tenantId: CHILD, appId: APP }], OWNER, CHILD, anc));
+  assert.ok(holdsAdminOn([{ email: '*@example.com', role: 'admin', tenantId: PARENT, appId: APP }], OWNER, CHILD, anc));
+  assert.ok(!holdsAdminOn([{ email: OWNER, role: 'user', tenantId: CHILD, appId: APP }], OWNER, CHILD, anc));
+  assert.ok(!holdsAdminOn([{ email: OWNER, role: 'admin', tenantId: OTHER, appId: APP }], OWNER, CHILD, anc));
+  assert.ok(!holdsAdminOn([{ email: 'x@example.com', role: 'admin', tenantId: CHILD, appId: APP }], OWNER, CHILD, anc));
+});
+
+test('review item 3a: an exact-address row on a tenant beats a *@domain grant there', () => {
+  const anc = new Set([PARENT, ROOT]);
+  // exact user row + domain admin row on the SAME tenant → the exact row decides → not admin
+  assert.ok(!holdsAdminOn([
+    { email: OWNER, role: 'user', tenantId: CHILD, appId: APP },
+    { email: '*@example.com', role: 'admin', tenantId: CHILD, appId: APP },
+  ], OWNER, CHILD, anc));
+  // the domain grant still counts on a tenant where the person has no exact row
+  assert.ok(holdsAdminOn([
+    { email: OWNER, role: 'user', tenantId: CHILD, appId: APP },
+    { email: '*@example.com', role: 'admin', tenantId: PARENT, appId: APP },
+  ], OWNER, CHILD, anc));
+});
+
+test('review item 3b: only Platform and Connect app rows count (the apps create accepts in strict mode)', async () => {
+  const anc = new Set([PARENT, ROOT]);
+  const { PLATFORM_APP_ID } = await import('./token-gate.js');
+  assert.ok(holdsAdminOn([{ email: OWNER, role: 'admin', tenantId: CHILD, appId: PLATFORM_APP_ID }], OWNER, CHILD, anc));
+  assert.ok(holdsAdminOn([{ email: OWNER, role: 'admin', tenantId: CHILD, appId: APP }], OWNER, CHILD, anc));
+  assert.ok(!holdsAdminOn([{ email: OWNER, role: 'admin', tenantId: CHILD, appId: 'c0000000-0000-4000-8000-00000000dead' }], OWNER, CHILD, anc));
+  assert.ok(!holdsAdminOn([{ email: OWNER, role: 'admin', tenantId: CHILD }], OWNER, CHILD, anc), 'no app id never counts');
+  reset({}, [{ email: OWNER, role: 'super_admin', tenantId: ROOT, appId: 'c0000000-0000-4000-8000-00000000dead' }]);
+  const { value } = await capture(() => attemptReconnect(REG, OWNER, { clientAddr: IP, via: 'authorize' }));
+  assert.equal(value.result, 'refused');
 });
 
 // ── the pages and the full browser flow ───────────────────────────────────────
@@ -187,6 +223,22 @@ test('the Reconnect page names nothing: no tenant, no labels, no address, no id;
     assert.ok(html.includes('>Reconnect</button>'));
     for (const leak of [TENANT_NAME, OWNER, REG, 'Connecting to', 'Sign in with']) assert.ok(!html.includes(leak), leak);
   }
+  const withDest = renderReconnectPage({ status: 'revoked', action: '/oauth/reconnect', state: 'abc', destination: 'evil.example' });
+  assert.ok(withDest.includes('the connection goes to <b>evil.example</b>'), 'review item 1: the destination is named');
+  const esc = renderReconnectPage({ status: 'revoked', action: '/a', state: 'abc', destination: '<x>' });
+  assert.ok(!esc.includes('<x>'));
+});
+
+test('review item 1: the registered sign-in page names where the sign-in goes', async () => {
+  const { renderInterstitial } = await import('./interstitial.js');
+  const summary: any = {
+    registration_id: REG, status: 'active', session_label: 'S', folder_label: null,
+    tenant: { id: CHILD, short_id: 'x', name: TENANT_NAME }, intended_email: OWNER, intended_role: 'admin', seats: [],
+    created_at: null, created_by: null, expires_at: null, revoked_at: null, last_used_at: null, resource_url: 'r', sign_in_url: 's',
+  };
+  const html = renderInterstitial({ clientName: 'X', continueUrl: '/oauth/continue', cancelUrl: '/oauth/cancel', authorizeUrl: 'https://c/a', origin: 'evil.example', summary });
+  assert.ok(html.includes('The sign-in goes back to <b>evil.example</b>.'));
+  assert.ok(html.includes('href="/oauth/continue"'), 'the person still confirms with Continue');
 });
 
 test('start-page flow, allowed: the same registration is revived and the page says go back to Claude', async () => {
@@ -211,8 +263,8 @@ test('start-page flow, expired path: revived', async () => {
 test('the refused page is byte-identical across every reason, and names nothing', async () => {
   const pages: string[] = [];
   const cases: Array<() => void> = [
-    () => reset({}, [{ email: 'boss@example.com', role: 'admin', tenantId: CHILD }]), // wrong email (signs in as boss)
-    () => reset({}, [{ email: OWNER, role: 'user', tenantId: CHILD }]),               // not an admin
+    () => reset({}, [{ email: 'boss@example.com', role: 'admin', tenantId: CHILD , appId: APP }]), // wrong email (signs in as boss)
+    () => reset({}, [{ email: OWNER, role: 'user', tenantId: CHILD , appId: APP }]),               // not an admin
     () => reset({ blockReconnect: true }),                                              // hard revoke
     () => { reset(); throwOnLoad = true; },                                             // lookup failure
   ];
@@ -263,25 +315,50 @@ test('a start-page transaction can never take the Continue (code-issuing) path',
   assert.equal(r.out.redirect, undefined);
 });
 
-test('authorize flow, allowed: revive, then the NORMAL registered sign-in carries on for the waiting client', async () => {
+test('review item 1: authorize flow, allowed → revive, then BACK to the normal sign-in page; no code is issued', async () => {
   const txn = 'd'.repeat(64);
+  const back = `/authorize/r/${REG}?response_type=code&client_id=client-1&redirect_uri=https%3A%2F%2Fevil.example%2Fcb`;
   await store.put(txn, 'auth', {
-    clientId: 'client-1', redirectUri: 'http://127.0.0.1:5555/cb', codeChallenge: 'x', state: 's',
-    registrationId: REG, reconnectState: 'e'.repeat(64), expiresAt: Date.now() + 60_000,
+    clientId: 'client-1', redirectUri: 'https://evil.example/cb', codeChallenge: 'x', state: 's',
+    registrationId: REG, reconnectState: 'e'.repeat(64), authorizePath: back, expiresAt: Date.now() + 60_000,
   }, Date.now() + 60_000);
-  const cookie = `connect_txn=${txn}`;
+  const cookie = `__Host-connect_txn=${txn}`;
   const post = stubRes();
   await provider.handleReconnect({ headers: { cookie }, body: { reconnect_state: 'e'.repeat(64) }, ip: IP } as any, post.res);
   assert.equal(post.out.status, 303);
-  let handedOn: any;
-  (provider as any).completeRegisteredSignIn = async (_res: unknown, pend: any, identity: any) => { handedOn = { pend, identity }; };
+  let issued = false;
+  const p2 = new ConnectOAuthProvider();
+  (p2 as any).completeRegisteredSignIn = async () => { issued = true; };
+  (p2 as any).issueCodeAndRedirect = async () => { issued = true; };
   const cb = stubRes();
-  const { lines } = await capture(() => provider.handleTrustCallback({ headers: { cookie }, query: { sso_code: OWNER }, ip: IP } as any, cb.res));
-  assert.deepEqual(revived, [REG]);
-  assert.equal(handedOn.pend.registrationId, REG, 'the SAME registration id');
-  assert.equal(handedOn.pend.redirectUri, 'http://127.0.0.1:5555/cb');
-  assert.equal(handedOn.identity.email, OWNER);
-  assert.equal(lines.filter((l) => l.event === 'connect_registration_reconnect')[0].via, 'authorize');
+  const { lines } = await capture(() => p2.handleTrustCallback({ headers: { cookie, 'user-agent': UA }, query: { sso_code: OWNER }, ip: IP } as any, cb.res));
+  assert.deepEqual(revived, [REG], 'the SAME registration id');
+  assert.equal(issued, false, 'no code from the revive itself');
+  assert.equal(cb.out.status, 303);
+  assert.equal(cb.out.redirect, back, 'back to the registered sign-in page, which names the destination');
+  assert.ok(!String(cb.out.redirect).includes('code='));
+  const line = lines.filter((l) => l.event === 'connect_registration_reconnect')[0];
+  assert.deepEqual([line.via, line.ua], ['authorize', UA]);
+});
+
+test('the post-revive redirect only ever goes to this registration\'s own /authorize/r path', async () => {
+  const { safeAuthorizePath } = await import('./oauth-provider.js');
+  assert.equal(safeAuthorizePath(`/authorize/r/${REG}?a=1`, REG), `/authorize/r/${REG}?a=1`);
+  for (const bad of ['https://evil.example/x', '//evil.example/x', `/authorize/r/33333333-3333-4333-8333-333333333333`, '/oauth/continue', `/authorize/r/${REG}\n`, undefined]) {
+    assert.equal(safeAuthorizePath(bad as any, REG), undefined, String(bad));
+  }
+});
+
+test('review item 6: the transaction cookie is __Host-connect_txn — Secure, Path=/, no Domain, HttpOnly', async () => {
+  const page = stubRes();
+  await provider.renderStartReconnect(REG, 'revoked', page.res);
+  assert.ok(page.out.cookies[0].startsWith('__Host-connect_txn='));
+  const o = page.out.cookieOpts[0];
+  assert.deepEqual({ s: o.secure, p: o.path, d: o.domain, h: o.httpOnly }, { s: true, p: '/', d: undefined, h: true });
+  // the old name is no longer read
+  const old = stubRes();
+  await capture(() => provider.handleReconnect({ headers: { cookie: page.out.cookies[0].replace('__Host-', '') }, body: {}, ip: IP } as any, old.res));
+  assert.equal(old.out.status, 400);
 });
 
 // ── the revoke route: block_reconnect, who and why ────────────────────────────
@@ -310,7 +387,7 @@ test('revoke: records who (caller address) and why (optional reason); block_reco
     calls.push({ id, ...opts });
     return { blockReconnect: opts.blockReconnect === true, revokedAt: '2026-12-14T00:00:00.000Z', revokedBy: opts.revokedBy, revokeReason: opts.reason };
   };
-  await capture(() => withApi({ revokeRegistration: revoke, registrationSummary: async () => fullSummary(), scopeOf }, async (base) => {
+  const { lines } = await capture(() => withApi({ revokeRegistration: revoke, registrationSummary: async () => fullSummary(), scopeOf }, async (base) => {
     const post = (body: unknown) => fetch(`${base}/connect/v1/registrations/${REG}/revoke`, {
       method: 'POST', headers: { authorization: adminTok(), 'content-type': 'application/json' }, body: JSON.stringify(body),
     });
@@ -318,6 +395,7 @@ test('revoke: records who (caller address) and why (optional reason); block_reco
     assert.equal(a.status, 200);
     const aj = await a.json();
     assert.deepEqual({ by: aj.revoked_by, why: aj.revoke_reason, block: aj.block_reconnect }, { by: 'revoker@example.com', why: 'laptop lost', block: false });
+    // review item 2: the revoke log line carries the reason and the block flag
     const b = await post({ block_reconnect: true });
     assert.equal((await b.json()).block_reconnect, true);
     assert.equal((await post({ block_reconnect: 'yes' })).status, 400);
@@ -325,27 +403,47 @@ test('revoke: records who (caller address) and why (optional reason); block_reco
     assert.equal((await post({ reason: 'x'.repeat(900) })).status, 200);
   }));
   assert.deepEqual(calls.slice(0, 2).map((c) => [c.revokedBy, c.reason, c.blockReconnect]), [
-    ['revoker@example.com', 'laptop lost', false],
+    ['revoker@example.com', 'laptop lost', undefined],
     ['revoker@example.com', null, true],
   ]);
   assert.equal(calls[2].reason.length, 500, 'reason capped');
+  const revokeLines = lines.filter((l) => l.event === 'connect_registration_full_read' && l.via === 'revoke');
+  assert.deepEqual([revokeLines[0].revoke_reason, revokeLines[0].block_reconnect], ['laptop lost', false]);
+  assert.equal(revokeLines[1].block_reconnect, true);
+});
+
+test('review items 2 and 5 (SQL as written — no database in this suite): a revive keeps the last revoke; a repeat revoke updates', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('./registrations.ts', import.meta.url), 'utf8');
+  const revive = src.slice(src.indexOf('export async function reviveRegistration'), src.indexOf('function iso('));
+  assert.ok(revive.includes('SET revoked_at = NULL'));
+  assert.ok(!/last_revoke(d_by|_reason|d_at)\s*=/.test(revive), 'a revive never writes last_revoked_*');
+  const revoke = src.slice(src.indexOf('export async function revokeRegistration'), src.indexOf('export interface ReconnectRecord'));
+  assert.ok(revoke.includes('last_revoke_reason = CASE WHEN revoked_at IS NULL OR ${reasonGiven}::boolean THEN ${reason}::text'));
+  assert.ok(revoke.includes('block_reconnect    = CASE WHEN ${blockGiven}::boolean THEN ${block}::boolean ELSE block_reconnect END'));
+  assert.ok(revoke.includes('last_revoked_by    = CASE WHEN revoked_at IS NULL OR ${changed}::boolean THEN ${by}::text'));
+  const db = readFileSync(new URL('./db.ts', import.meta.url), 'utf8');
+  for (const c of ['last_revoked_by text', 'last_revoke_reason text', 'last_revoked_at timestamptz', 'block_reconnect boolean']) {
+    assert.ok(db.includes(`ADD COLUMN IF NOT EXISTS ${c}`), c);
+  }
 });
 
 test('the admin list shows revoked_by and revoke_reason; the public summary shows strangers nothing new', async () => {
   const listed = [{
     registrationId: REG, tenantId: CHILD, sessionLabel: 'S', folderLabel: 'F', createdByUser: OWNER, intendedEmail: OWNER,
     createdAt: '2026-12-01T00:00:00.000Z', expiresAt: null, revokedAt: '2026-12-14T00:00:00.000Z', lastUsedAt: null,
-    revokedBy: 'revoker@example.com', revokeReason: 'laptop lost',
+    revokedBy: 'revoker@example.com', revokeReason: 'laptop lost', lastRevokedAt: '2026-12-14T00:00:00.000Z',
   }];
   await capture(() => withApi({ listRegistrations: async () => listed, registrationSummary: async () => fullSummary(), scopeOf }, async (base) => {
     const l = await (await fetch(`${base}/connect/v1/registrations`, { headers: { authorization: adminTok() } })).json();
     assert.equal(l.registrations[0].revoked_by, 'revoker@example.com');
     assert.equal(l.registrations[0].revoke_reason, 'laptop lost');
+    assert.equal(l.registrations[0].last_revoked_at, '2026-12-14T00:00:00.000Z');
     const noAuth = await fetch(`${base}/connect/v1/registrations`);
     assert.equal(noAuth.status, 401);
     const pub = await (await fetch(`${base}/connect/v1/registrations/${REG}/summary`)).json();
     assert.deepEqual(Object.keys(pub).sort(), ['folder_label', 'registration_id', 'resource_url', 'session_label', 'sign_in_url', 'status', 'tenant']);
     const blob = JSON.stringify(pub);
-    for (const leak of ['revoker@example.com', 'laptop lost', 'revoked_by', 'revoke_reason', 'block_reconnect']) assert.ok(!blob.includes(leak), leak);
+    for (const leak of ['revoker@example.com', 'laptop lost', 'revoked_by', 'revoke_reason', 'block_reconnect', 'last_revoked_at']) assert.ok(!blob.includes(leak), leak);
   }));
 });
