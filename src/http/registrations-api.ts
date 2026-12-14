@@ -268,7 +268,7 @@ export function mountRegistrationsApi(app: Express, deps: Partial<RegistrationsA
     const reasonText = typeof body.reason === 'string' ? body.reason.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 500) : '';
     try {
       const done = await revoke(id, await scopeOf(caller), {
-        blockReconnect: body.block_reconnect === undefined ? undefined : blockReconnect, // absent = leave as is
+        blockReconnect: body.block_reconnect === undefined ? undefined : blockReconnect, // absent = leave as is; false never unblocks (one-way, N1)
         revokedBy: caller.email || null,
         reason: reasonText || null,
       });

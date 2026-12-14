@@ -186,18 +186,25 @@ test('holdsAdminOn is the admin-role rule: on the tenant or above it, never belo
   assert.ok(!holdsAdminOn([{ email: 'x@example.com', role: 'admin', tenantId: CHILD, appId: APP }], OWNER, CHILD, anc));
 });
 
-test('review item 3a: an exact-address row on a tenant beats a *@domain grant there', () => {
+test('review item 3a / N2: any exact-address row on Platform or Connect, on ANY tenant, switches *@domain grants off everywhere', () => {
   const anc = new Set([PARENT, ROOT]);
-  // exact user row + domain admin row on the SAME tenant → the exact row decides → not admin
+  // exact user row + domain admin row on the same tenant → not admin
   assert.ok(!holdsAdminOn([
     { email: OWNER, role: 'user', tenantId: CHILD, appId: APP },
     { email: '*@example.com', role: 'admin', tenantId: CHILD, appId: APP },
   ], OWNER, CHILD, anc));
-  // the domain grant still counts on a tenant where the person has no exact row
-  assert.ok(holdsAdminOn([
-    { email: OWNER, role: 'user', tenantId: CHILD, appId: APP },
+  // N2: an exact row on an UNRELATED tenant still switches off a domain admin grant above the tenant
+  assert.ok(!holdsAdminOn([
+    { email: OWNER, role: 'user', tenantId: OTHER, appId: APP },
     { email: '*@example.com', role: 'admin', tenantId: PARENT, appId: APP },
   ], OWNER, CHILD, anc));
+  // an exact row on an app that does not count leaves the domain grant in force
+  assert.ok(holdsAdminOn([
+    { email: OWNER, role: 'user', tenantId: OTHER, appId: 'c0000000-0000-4000-8000-00000000dead' },
+    { email: '*@example.com', role: 'admin', tenantId: PARENT, appId: APP },
+  ], OWNER, CHILD, anc));
+  // no exact row at all → the domain grant counts
+  assert.ok(holdsAdminOn([{ email: '*@example.com', role: 'admin', tenantId: PARENT, appId: APP }], OWNER, CHILD, anc));
 });
 
 test('review item 3b: only Platform and Connect app rows count (the apps create accepts in strict mode)', async () => {
@@ -420,7 +427,10 @@ test('review items 2 and 5 (SQL as written — no database in this suite): a rev
   assert.ok(!/last_revoke(d_by|_reason|d_at)\s*=/.test(revive), 'a revive never writes last_revoked_*');
   const revoke = src.slice(src.indexOf('export async function revokeRegistration'), src.indexOf('export interface ReconnectRecord'));
   assert.ok(revoke.includes('last_revoke_reason = CASE WHEN revoked_at IS NULL OR ${reasonGiven}::boolean THEN ${reason}::text'));
-  assert.ok(revoke.includes('block_reconnect    = CASE WHEN ${blockGiven}::boolean THEN ${block}::boolean ELSE block_reconnect END'));
+  // N1: one-way — only true writes the column; false can never clear it
+  assert.ok(revoke.includes('block_reconnect    = CASE WHEN ${block}::boolean THEN true ELSE block_reconnect END'));
+  assert.ok(!/block_reconnect\s*=\s*(false|NULL|\$\{blockGiven\})/i.test(revoke));
+  assert.ok(revoke.includes('const changed = (blockGiven && block) || reasonGiven;'));
   assert.ok(revoke.includes('last_revoked_by    = CASE WHEN revoked_at IS NULL OR ${changed}::boolean THEN ${by}::text'));
   const db = readFileSync(new URL('./db.ts', import.meta.url), 'utf8');
   for (const c of ['last_revoked_by text', 'last_revoke_reason text', 'last_revoked_at timestamptz', 'block_reconnect boolean']) {

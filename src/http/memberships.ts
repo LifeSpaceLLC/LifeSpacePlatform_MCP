@@ -336,9 +336,9 @@ export const ADMIN_ROLES: ReadonlySet<string> = new Set(['admin', 'super_admin',
 /** Pure, so it can be unit-tested without a database.
  *
  *  ClaudeCode 2026-12-14 (review of PR 71, item 3) — no wider than create:
- *   (a) per tenant, the person's EXACT-address rows decide; a `*@domain` grant is
- *       consulted only when they hold no exact row on that tenant (Trust's own
- *       resolution order, mirrored by dbResolveMemberships above);
+ *   (a) the person's EXACT-address rows decide; a `*@domain` grant is consulted
+ *       only when they hold no exact row at all on these apps, on any tenant
+ *       (Trust's own resolution order, mirrored by dbResolveMemberships above);
  *   (b) only rows on the apps whose tokens the create route accepts with
  *       CONNECT_TOKEN_STRICT on — Platform and Connect (token-gate.acceptedAudiences).
  *       A row with no app id never counts. */
@@ -354,16 +354,15 @@ export function holdsAdminOn(
   const domain = lower.split('@')[1];
   const wildcard = domain ? `*@${domain}` : null;
   const onApp = rows.filter((r) => !!r.appId && apps.has(r.appId.trim().toLowerCase()));
-  const tenants = [tenantId, ...ancestorIds];
-  for (const t of tenants) {
-    const here = onApp.filter((r) => r.tenantId === t);
-    const exact = here.filter((r) => (r.email ?? '').trim().toLowerCase() === lower);
-    const deciding = exact.length > 0
-      ? exact
-      : here.filter((r) => wildcard !== null && (r.email ?? '').trim().toLowerCase() === wildcard);
-    if (deciding.some((r) => ADMIN_ROLES.has(r.role))) return true;
-  }
-  return false;
+  // ClaudeCode 2026-12-14 (review N2) — the exact-address rule is ACCOUNT-wide, as
+  // in Trust: if the person holds ANY exact-address row on these apps, on any
+  // tenant, `*@domain` grants are ignored everywhere.
+  const exact = onApp.filter((r) => (r.email ?? '').trim().toLowerCase() === lower);
+  const deciding = exact.length > 0
+    ? exact
+    : onApp.filter((r) => wildcard !== null && (r.email ?? '').trim().toLowerCase() === wildcard);
+  const tenants = new Set([tenantId, ...ancestorIds]);
+  return deciding.some((r) => ADMIN_ROLES.has(r.role) && tenants.has(r.tenantId));
 }
 
 /** Every trust_app_roles row this address could match — the loader the seat rule uses. */

@@ -309,7 +309,8 @@ export async function createRegistration(input: CreateRegistrationInput): Promis
  *
  *  A repeat revoke that brings something new (review item 5) updates it rather
  *  than silently keeping the old value: a given `reason` replaces the old one, a
- *  given `blockReconnect` (true OR false) replaces the block flag, and the who/when
+ *  given `blockReconnect: true` turns the block on (it is ONE-WAY — `false`
+ *  never turns it off; review N1), and the who/when
  *  move to this caller. A bare repeat revoke changes nothing. On a first revoke an
  *  absent reason is stored as null (it is a new revoke) and an absent block flag
  *  leaves the column as it is (NULL = Reconnect allowed).
@@ -323,7 +324,10 @@ export async function revokeRegistration(
   const blockGiven = typeof opts.blockReconnect === 'boolean';
   const block = opts.blockReconnect === true;
   const reasonGiven = typeof opts.reason === 'string' && opts.reason.length > 0;
-  const changed = blockGiven || reasonGiven;
+  // ClaudeCode 2026-12-14 (N1) — block_reconnect is ONE-WAY: a revoke can turn it
+  // on, never off. Undoing a hard revoke means issuing a new registration. So only
+  // `true` counts as "something new" here; a `false` is accepted and ignored.
+  const changed = (blockGiven && block) || reasonGiven;
   const by = opts.revokedBy ?? null;
   const reason = reasonGiven ? (opts.reason as string) : null;
   const scope = tenantIds === 'any' ? null : tenantIds;
@@ -332,7 +336,7 @@ export async function revokeRegistration(
            last_revoked_by    = CASE WHEN revoked_at IS NULL OR ${changed}::boolean THEN ${by}::text ELSE last_revoked_by END,
            last_revoked_at    = CASE WHEN revoked_at IS NULL OR ${changed}::boolean THEN now() ELSE last_revoked_at END,
            last_revoke_reason = CASE WHEN revoked_at IS NULL OR ${reasonGiven}::boolean THEN ${reason}::text ELSE last_revoke_reason END,
-           block_reconnect    = CASE WHEN ${blockGiven}::boolean THEN ${block}::boolean ELSE block_reconnect END,
+           block_reconnect    = CASE WHEN ${block}::boolean THEN true ELSE block_reconnect END, -- one-way (N1)
            revoked_at         = COALESCE(revoked_at, now())
      WHERE registration_id = ${id}::uuid
        ${scope === null ? sql`` : sql`AND tenant_id::text = ANY(${scope})`}
