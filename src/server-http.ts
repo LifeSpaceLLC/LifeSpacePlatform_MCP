@@ -94,6 +94,13 @@ app.get('/start/r/:regId', async (req, res) => {
   }
   try {
     const summary = await registrationSummary(id.toLowerCase());
+    // ClaudeCode 2026-12-14 — a revoked or expired registration's start page offers
+    // Reconnect (one sign-in turns the SAME registration back on). Still a 410, and
+    // the page names nothing: no tenant, no labels, no account. Unknown stays 404.
+    if (summary.status === 'revoked' || summary.status === 'expired') {
+      await provider.renderStartReconnect(summary.registration_id, summary.status, res, 410);
+      return;
+    }
     if (summary.status !== 'active') {
       const status = summary.status === 'unknown' ? 'unknown' : summary.status;
       res
@@ -301,6 +308,15 @@ app.get('/oauth/continue', (req, res) => {
 app.get('/oauth/cancel', (req, res) => {
   provider.handleCancel(req, res).catch(() => {
     if (!res.headersSent) res.status(500).send('Cancel failed.');
+  });
+});
+
+// ClaudeCode 2026-12-14 — the Reconnect button on a revoked/expired sign-in page.
+// Form POST; state checked against the server-held transaction (see
+// oauth-provider.handleReconnect), then the same Trust Google sign-in.
+app.post('/oauth/reconnect', express.urlencoded({ extended: false }), (req, res) => {
+  provider.handleReconnect(req, res).catch(() => {
+    if (!res.headersSent) res.status(500).send('Reconnect failed.');
   });
 });
 

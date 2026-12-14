@@ -40,6 +40,13 @@ export interface Registration {
   expiresAt: string | null;
   revokedAt: string | null;
   lastUsedAt: string | null;
+  /** ClaudeCode 2026-12-14 — who did the LAST revoke (caller email) and why
+   *  (optional, free text from the revoke request); kept after a revive. ADMIN ONLY: the list route shows them;
+   *  RegistrationSummary and the public summary never carry them. */
+  revokedBy?: string | null;
+  revokeReason?: string | null;
+  /** When the last revoke happened. Survives a revive, unlike revokedAt. */
+  lastRevokedAt?: string | null;
 }
 
 /** One person (or domain grant) holding a seat on the registered tenant. This is
@@ -293,16 +300,120 @@ export async function createRegistration(input: CreateRegistrationInput): Promis
   };
 }
 
-/** Revoke is idempotent and never un-revokes: the first revocation time stands. */
-export async function revokeRegistration(id: string, tenantIds: string[] | 'any'): Promise<boolean> {
+/** Revoke is idempotent: the first revocation time (revoked_at) stands.
+ *
+ *  ClaudeCode 2026-12-14 — who, when and why. Every revoke stamps the caller's
+ *  address, the time and the optional reason on last_revoked_by / last_revoked_at /
+ *  last_revoke_reason. A revive (Reconnect) clears revoked_at but NEVER these, so
+ *  the last revoke stays on record (review item 2).
+ *
+ *  A repeat revoke that brings something new (review item 5) updates it rather
+ *  than silently keeping the old value: a given `reason` replaces the old one, a
+ *  given `blockReconnect: true` turns the block on (it is ONE-WAY — `false`
+ *  never turns it off; review N1), and the who/when
+ *  move to this caller. A bare repeat revoke changes nothing. On a first revoke an
+ *  absent reason is stored as null (it is a new revoke) and an absent block flag
+ *  leaves the column as it is (NULL = Reconnect allowed).
+ *  Returns undefined when nothing matched. */
+export async function revokeRegistration(
+  id: string,
+  tenantIds: string[] | 'any',
+  opts: { blockReconnect?: boolean; revokedBy?: string | null; reason?: string | null } = {},
+): Promise<{ blockReconnect: boolean; revokedAt: string | null; revokedBy: string | null; revokeReason: string | null; lastRevokedAt: string | null } | undefined> {
+  if (!isRegistrationId(id)) return undefined;
+  const blockGiven = typeof opts.blockReconnect === 'boolean';
+  const block = opts.blockReconnect === true;
+  const reasonGiven = typeof opts.reason === 'string' && opts.reason.length > 0;
+  // ClaudeCode 2026-12-14 (N1) — block_reconnect is ONE-WAY: a revoke can turn it
+  // on, never off. Undoing a hard revoke means issuing a new registration. So only
+  // `true` counts as "something new" here; a `false` is accepted and ignored.
+  const changed = (blockGiven && block) || reasonGiven;
+  const by = opts.revokedBy ?? null;
+  const reason = reasonGiven ? (opts.reason as string) : null;
+  const scope = tenantIds === 'any' ? null : tenantIds;
+  const rows = await sql`
+    UPDATE ls_connect_registrations SET
+           last_revoked_by    = CASE WHEN revoked_at IS NULL OR ${changed}::boolean THEN ${by}::text ELSE last_revoked_by END,
+           last_revoked_at    = CASE WHEN revoked_at IS NULL OR ${changed}::boolean THEN now() ELSE last_revoked_at END,
+           last_revoke_reason = CASE WHEN revoked_at IS NULL OR ${reasonGiven}::boolean THEN ${reason}::text ELSE last_revoke_reason END,
+           block_reconnect    = CASE WHEN ${block}::boolean THEN true ELSE block_reconnect END, -- one-way (N1)
+           revoked_at         = COALESCE(revoked_at, now())
+     WHERE registration_id = ${id}::uuid
+       ${scope === null ? sql`` : sql`AND tenant_id::text = ANY(${scope})`}
+     RETURNING block_reconnect, revoked_at, last_revoked_by, last_revoke_reason, last_revoked_at`;
+  const r = rows[0];
+  return r
+    ? {
+        blockReconnect: r.block_reconnect === true,
+        revokedAt: r.revoked_at ? iso(r.revoked_at) : null,
+        revokedBy: (r.last_revoked_by as string | null) ?? null,
+        revokeReason: (r.last_revoke_reason as string | null) ?? null,
+        lastRevokedAt: r.last_revoked_at ? iso(r.last_revoked_at) : null,
+      }
+    : undefined;
+}
+
+// ClaudeCode 2026-12-14 — RECONNECT. The record Reconnect decides on: who the
+// registration is for, which tenant, its validity, and whether it was hard-revoked.
+export interface ReconnectRecord {
+  registrationId: string;
+  tenantId: string;
+  intendedEmail: string | null;
+  revokedAt: string | null;
+  expiresAt: string | null;
+  blockReconnect: boolean;
+}
+
+export async function getReconnectRecord(id: string): Promise<ReconnectRecord | undefined> {
+  if (!isRegistrationId(id)) return undefined;
+  const rows = await sql`
+    SELECT registration_id::text AS registration_id, tenant_id::text AS tenant_id,
+           intended_email, revoked_at, expires_at, block_reconnect
+      FROM ls_connect_registrations
+     WHERE registration_id = ${id}::uuid
+  `;
+  const r = rows[0];
+  if (!r) return undefined;
+  return {
+    registrationId: r.registration_id as string,
+    tenantId: r.tenant_id as string,
+    intendedEmail: (r.intended_email as string | null) ?? null,
+    revokedAt: r.revoked_at ? iso(r.revoked_at) : null,
+    expiresAt: r.expires_at ? iso(r.expires_at) : null,
+    blockReconnect: r.block_reconnect === true,
+  };
+}
+
+/** ClaudeCode 2026-12-14 — turn the SAME registration back on, so the folder's
+ *  `.mcp.json` keeps working unchanged. One statement, so it is atomic:
+ *    - revoked_at is cleared;
+ *    - an expiry that has passed is renewed for the registration's original
+ *      lifetime (at least one day); a future or absent expiry is left alone;
+ *    - every refresh token issued under the registration BEFORE the revive is
+ *      revoked, so a revive never brings back a token someone else held. The
+ *      sign-in that follows issues fresh ones.
+ *  A hard-revoked row (block_reconnect) is never touched — that guard is in the
+ *  WHERE clause, so a block set between the check and this write still wins. */
+export async function reviveRegistration(id: string): Promise<boolean> {
   if (!isRegistrationId(id)) return false;
-  const rows = tenantIds === 'any'
-    ? await sql`UPDATE ls_connect_registrations SET revoked_at = COALESCE(revoked_at, now())
-                 WHERE registration_id = ${id}::uuid RETURNING registration_id`
-    : await sql`UPDATE ls_connect_registrations SET revoked_at = COALESCE(revoked_at, now())
-                 WHERE registration_id = ${id}::uuid AND tenant_id::text = ANY(${tenantIds})
-                 RETURNING registration_id`;
-  return rows.length > 0;
+  const rows = await sql`
+    WITH r AS (
+      UPDATE ls_connect_registrations
+         SET revoked_at = NULL,     -- last_revoked_* are deliberately kept (review item 2)
+             expires_at = CASE WHEN expires_at IS NOT NULL AND expires_at <= now()
+                               THEN now() + GREATEST(expires_at - created_at, interval '1 day')
+                               ELSE expires_at END
+       WHERE registration_id = ${id}::uuid AND block_reconnect IS NOT TRUE
+       RETURNING registration_id
+    ), t AS (
+      UPDATE ls_connect_tokens SET revoked_at = now()
+       WHERE registration_id IN (SELECT registration_id FROM r)
+         AND (revoked_at IS NULL OR revoked_at > now())
+       RETURNING 1
+    )
+    SELECT (SELECT count(*) FROM r)::int AS n, (SELECT count(*) FROM t)::int AS tokens
+  `;
+  return Number(rows[0]?.n ?? 0) > 0;
 }
 
 export async function listRegistrations(tenantIds: string[]): Promise<Registration[]> {
@@ -310,7 +421,8 @@ export async function listRegistrations(tenantIds: string[]): Promise<Registrati
   const rows = await sql`
     SELECT registration_id::text AS registration_id, tenant_id::text AS tenant_id,
            session_label, folder_label, created_by_user, intended_email,
-           created_at, expires_at, revoked_at, last_used_at
+           created_at, expires_at, revoked_at, last_used_at,
+           last_revoked_by, last_revoke_reason, last_revoked_at
       FROM ls_connect_registrations
      WHERE tenant_id::text = ANY(${tenantIds})
      ORDER BY created_at DESC
@@ -326,6 +438,9 @@ export async function listRegistrations(tenantIds: string[]): Promise<Registrati
     expiresAt: r.expires_at ? iso(r.expires_at) : null,
     revokedAt: r.revoked_at ? iso(r.revoked_at) : null,
     lastUsedAt: r.last_used_at ? iso(r.last_used_at) : null,
+    revokedBy: (r.last_revoked_by as string | null) ?? null, // ClaudeCode 2026-12-14
+    revokeReason: (r.last_revoke_reason as string | null) ?? null,
+    lastRevokedAt: r.last_revoked_at ? iso(r.last_revoked_at) : null,
   }));
 }
 

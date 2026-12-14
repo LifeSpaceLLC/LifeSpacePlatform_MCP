@@ -24,6 +24,7 @@
 // preserved exactly), deduped, tenant NAMES shown.
 import { sql } from './db.js';
 import { getSubtreeTree, getAncestorIds, type TenantNode } from './tenants.js';
+import { acceptedAudiences } from './token-gate.js'; // ClaudeCode 2026-12-14 — the apps create accepts
 
 /** One trust_app_roles row for this identity on the Connect app. */
 export interface Membership {
@@ -317,4 +318,54 @@ export async function roleOnTenant(email: string, tenantId: string): Promise<str
     getAncestorIds(tenantId),
   ]);
   return roleFromRows(rows, email, tenantId, ancestors);
+}
+
+// ---------------------------------------------------------------------------
+// ClaudeCode 2026-12-14 — WHO MAY MANAGE A REGISTRATION, as a row rule.
+//
+// The registrations API (registrations-api.ts requireAdmin + callerScope) lets a
+// caller create or revoke a registration for tenant T when their Trust role is one
+// of ADMIN_ROLES and T is their own tenant or beneath it. Reconnect asks the same
+// question about a person who just signed in through Google, where there is no
+// JWT role to read, so it is answered from the same trust_app_roles rows the seat
+// rule above reads: an ADMIN_ROLES row (exact address or `*@domain`, any app) on
+// T itself or on any ancestor of T. Nobody passes this who could not already have
+// issued a new registration for T.
+export const ADMIN_ROLES: ReadonlySet<string> = new Set(['admin', 'super_admin', 'tenant_admin']);
+
+/** Pure, so it can be unit-tested without a database.
+ *
+ *  ClaudeCode 2026-12-14 (review of PR 71, item 3) — no wider than create:
+ *   (a) the person's EXACT-address rows decide; a `*@domain` grant is consulted
+ *       only when they hold no exact row at all on these apps, on any tenant
+ *       (Trust's own resolution order, mirrored by dbResolveMemberships above);
+ *   (b) only rows on the apps whose tokens the create route accepts with
+ *       CONNECT_TOKEN_STRICT on — Platform and Connect (token-gate.acceptedAudiences).
+ *       A row with no app id never counts. */
+export function holdsAdminOn(
+  rows: SeatRow[],
+  email: string,
+  tenantId: string,
+  ancestorIds: Set<string>,
+  apps: Set<string> = acceptedAudiences(),
+): boolean {
+  const lower = email.trim().toLowerCase();
+  if (!lower) return false;
+  const domain = lower.split('@')[1];
+  const wildcard = domain ? `*@${domain}` : null;
+  const onApp = rows.filter((r) => !!r.appId && apps.has(r.appId.trim().toLowerCase()));
+  // ClaudeCode 2026-12-14 (review N2) — the exact-address rule is ACCOUNT-wide, as
+  // in Trust: if the person holds ANY exact-address row on these apps, on any
+  // tenant, `*@domain` grants are ignored everywhere.
+  const exact = onApp.filter((r) => (r.email ?? '').trim().toLowerCase() === lower);
+  const deciding = exact.length > 0
+    ? exact
+    : onApp.filter((r) => wildcard !== null && (r.email ?? '').trim().toLowerCase() === wildcard);
+  const tenants = new Set([tenantId, ...ancestorIds]);
+  return deciding.some((r) => ADMIN_ROLES.has(r.role) && tenants.has(r.tenantId));
+}
+
+/** Every trust_app_roles row this address could match — the loader the seat rule uses. */
+export function seatRowsFor(email: string): Promise<SeatRow[]> {
+  return seatRowLoader(email);
 }

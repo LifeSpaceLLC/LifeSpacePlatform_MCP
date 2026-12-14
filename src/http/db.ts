@@ -133,6 +133,22 @@ export const DDL: string[] = [
   `ALTER TABLE ls_connect_registrations ADD COLUMN IF NOT EXISTS intended_email text`,
   `UPDATE ls_connect_registrations SET intended_email = created_by_user
       WHERE intended_email IS NULL AND created_by_user IS NOT NULL`,
+
+  // ClaudeCode 2026-12-14 — BLOCK_RECONNECT. A revoked or expired registration can
+  // be turned back on by its intended person, if they are an admin of its tenant,
+  // with one Google sign-in (the Reconnect button; see http/reconnect.ts). An admin
+  // who revokes with `block_reconnect: true` makes it a HARD revoke: Reconnect is
+  // refused. NULL / false = Reconnect allowed (the default).
+  `ALTER TABLE ls_connect_registrations ADD COLUMN IF NOT EXISTS block_reconnect boolean`,
+
+  // ClaudeCode 2026-12-14 — WHO REVOKED IT, WHEN, AND WHY. Stamped by
+  // POST /connect/v1/registrations/:id/revoke with the caller's address, the time
+  // and the optional `reason` from the body. A Reconnect revive clears revoked_at
+  // but never these, so the last revoke stays on record. Shown in the ADMIN list
+  // only; the public summary never carries them.
+  `ALTER TABLE ls_connect_registrations ADD COLUMN IF NOT EXISTS last_revoked_by text`,
+  `ALTER TABLE ls_connect_registrations ADD COLUMN IF NOT EXISTS last_revoke_reason text`,
+  `ALTER TABLE ls_connect_registrations ADD COLUMN IF NOT EXISTS last_revoked_at timestamptz`,
 ];
 
 export async function applySchema(): Promise<void> {

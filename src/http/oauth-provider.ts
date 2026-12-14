@@ -45,6 +45,13 @@ import {
 // DURABLE (Postgres) instead of process-local Maps. See txn-store.ts for the
 // outage this fixes.
 import { txnStore } from './txn-store.js';
+// ClaudeCode 2026-12-14 — Reconnect: a revoked/expired registration turned back
+// on with one sign-in. See reconnect.ts for the whole rule.
+import {
+  attemptReconnect, recordReconnect, renderReconnectPage, renderReconnectRefused, renderReconnected,
+  RECONNECT_REFUSED_STATUS,
+} from './reconnect.js';
+import { clientAddress } from './token-gate.js';
 
 const ACCESS_TTL_SECONDS = 60 * 60; // 1h — bounds a revoked user's window (spec check #5)
 const REFRESH_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30d rolling
@@ -55,7 +62,11 @@ const ROTATION_OVERLAP_MS = 24 * 60 * 60 * 1000;
 const AUTH_CODE_TTL_MS = 60 * 1000; // 60s single-use auth code
 const PENDING_TTL_MS = 10 * 60 * 1000; // 10min to complete SSO
 const REFRESH_PREFIX = 'lsc_';
-const TXN_COOKIE = 'connect_txn';
+// ClaudeCode 2026-12-14 (review item 6) — `__Host-` prefix: the browser only
+// accepts it Secure, Path=/ and with no Domain, so no sibling subdomain can plant
+// or overwrite the sign-in transaction cookie.
+const TXN_COOKIE = '__Host-connect_txn';
+const TXN_COOKIE_PATH = '/';
 
 interface PendingAuthorization {
   clientId: string;
@@ -76,6 +87,22 @@ interface PendingAuthorization {
   // id because it discovered our metadata from the resource URL in .mcp.json.
   // Absent = legacy unregistered connection, which still works.
   registrationId?: string;
+  // ClaudeCode 2026-12-14 — RECONNECT state.
+  //   reconnectState — the CSRF value the Reconnect form must echo back; set only
+  //                    when the page rendered was the Reconnect page.
+  //   reconnect      — set by a valid Reconnect POST: the callback runs the
+  //                    reconnect check before the normal registered sign-in.
+  //   reconnectOnly  — this transaction came from the /start/r/<id> page and has
+  //                    NO waiting MCP client (no redirect_uri): it can only ever
+  //                    revive, never issue a code.
+  reconnectState?: string;
+  reconnect?: boolean;
+  reconnectOnly?: boolean;
+  // ClaudeCode 2026-12-14 (review item 1) — the /authorize/r/<id>?… request this
+  // transaction came from. After a revive the browser is sent BACK to it, so the
+  // person sees the normal registered sign-in page (which names where the code
+  // goes) and confirms with Continue. No code is issued straight from a revive.
+  authorizePath?: string;
   expiresAt: number;
 }
 
@@ -235,6 +262,12 @@ export class ConnectOAuthProvider implements OAuthServerProvider {
 
     const txn = crypto.randomBytes(32).toString('hex');
     const expiresAt = Date.now() + PENDING_TTL_MS;
+    // ClaudeCode 2026-12-14 — a revoked or expired registration gets the Reconnect
+    // page instead of a dead Continue button; its form must echo this value back.
+    const dead = summary && (summary.status === 'revoked' || summary.status === 'expired')
+      ? summary.status
+      : undefined;
+    const reconnectState = dead ? crypto.randomBytes(32).toString('hex') : undefined;
     // ClaudeCode 2026-08-06 05:36 PM PDT — persisted, not held in memory: this
     // row has to outlive a redeploy that lands while the person is at Google.
     await txnStore().put(txn, 'auth', {
@@ -247,19 +280,27 @@ export class ConnectOAuthProvider implements OAuthServerProvider {
       codeChallenge: params.codeChallenge,
       resource: params.resource?.href,
       registrationId,
+      reconnectState,
+      authorizePath: (res.req as Request | undefined)?.originalUrl,
       expiresAt,
     } satisfies PendingAuthorization, expiresAt);
-    res.cookie(TXN_COOKIE, txn, {
-      httpOnly: true,
-      secure: true,
-      sameSite: 'lax', // all hops are top-level GET navigations → Lax sends it
-      path: '/oauth',
-      maxAge: PENDING_TTL_MS,
-    });
+    setTxnCookie(res, txn);
     // The copy-to-clipboard link is THIS authorize request, verbatim — pasting it
     // into another Chrome profile replays the same OAuth request there (fresh txn,
     // fresh cookie), which is exactly the "start in the right profile" escape.
     const originalUrl = (res.req as Request | undefined)?.originalUrl ?? '/authorize';
+    if (dead && reconnectState) {
+      // ClaudeCode 2026-12-14 — one sentence and a Reconnect button. Deliberately
+      // NOT the interstitial: no tenant name, no labels, no account.
+      res.type('html').send(renderReconnectPage({
+        status: dead,
+        action: '/oauth/reconnect',
+        state: reconnectState,
+        copyUrl: new URL(originalUrl, connectBaseUrl()).href,
+        destination: describeOrigin(params.redirectUri), // review item 1
+      }));
+      return;
+    }
     res.type('html').send(
       renderInterstitial({
         clientName: client.client_name ?? '',
@@ -280,7 +321,9 @@ export class ConnectOAuthProvider implements OAuthServerProvider {
     const txn = parseCookie(req.headers.cookie, TXN_COOKIE);
     // peek, not take — Continue must survive a back-button revisit.
     const pend = txn ? ((await txnStore().peek(txn, 'auth')) as PendingAuthorization | undefined) : undefined;
-    if (!pend) {
+    // ClaudeCode 2026-12-14 — a start-page Reconnect transaction has no MCP client
+    // behind it, so it can never take the Continue (code-issuing) path.
+    if (!pend || pend.reconnectOnly) {
       res.status(400).type('html').send(renderMessage('Sign-in session expired', 'This sign-in window closed before it was used. Start the connection again from the tool that asked.'));
       return;
     }
@@ -302,13 +345,60 @@ export class ConnectOAuthProvider implements OAuthServerProvider {
     res.redirect(302, ssoStartUrl(trustCallbackUri()));
   }
 
+  // ClaudeCode 2026-12-14 — Step 1d — Reconnect clicked (POST /oauth/reconnect).
+  // CSRF: the HttpOnly, SameSite=Lax connect_txn cookie is not sent on a
+  // cross-site POST, AND the form must echo the reconnect_state value that was
+  // stored with this transaction when the page was rendered (compared in constant
+  // time). Both must hold. Then the transaction is marked `reconnect` and the
+  // browser goes through the SAME Trust Google sign-in as Continue.
+  async handleReconnect(req: Request, res: Response): Promise<void> {
+    const txn = parseCookie(req.headers.cookie, TXN_COOKIE);
+    const pend = txn ? ((await txnStore().peek(txn, 'auth')) as PendingAuthorization | undefined) : undefined;
+    const via = pend?.reconnectOnly ? 'start' : 'authorize';
+    if (!txn || !pend) {
+      recordReconnect({ registrationId: null, email: null, result: 'refused', reason: 'no_transaction', clientAddr: clientAddress(req), ua: userAgent(req), via });
+      res.status(400).type('html').send(renderMessage('Sign-in session expired', 'This sign-in window closed before it was used. Open the sign-in link again.'));
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const posted = typeof body.reconnect_state === 'string' ? body.reconnect_state : '';
+    if (!pend.registrationId || !pend.reconnectState || !constantTimeEqual(posted, pend.reconnectState)) {
+      recordReconnect({ registrationId: pend.registrationId, email: null, result: 'refused', reason: 'bad_state', clientAddr: clientAddress(req), ua: userAgent(req), via });
+      res.status(RECONNECT_REFUSED_STATUS).type('html').send(renderReconnectRefused());
+      return;
+    }
+    await txnStore().put(txn, 'auth', { ...pend, reconnect: true } satisfies PendingAuthorization, pend.expiresAt);
+    res.redirect(303, ssoStartUrl(trustCallbackUri()));
+  }
+
+  // ClaudeCode 2026-12-14 — the /start/r/<id> page for a revoked or expired
+  // registration. There is no MCP client waiting here, so the transaction carries
+  // no redirect_uri and is marked reconnectOnly: after a successful revive the
+  // person is told to go back to Claude; no code is ever issued from it.
+  async renderStartReconnect(registrationId: string, status: 'revoked' | 'expired', res: Response, httpStatus = 410): Promise<void> {
+    const txn = crypto.randomBytes(32).toString('hex');
+    const expiresAt = Date.now() + PENDING_TTL_MS;
+    const reconnectState = crypto.randomBytes(32).toString('hex');
+    await txnStore().put(txn, 'auth', {
+      clientId: '',
+      redirectUri: '',
+      codeChallenge: '',
+      registrationId,
+      reconnectState,
+      reconnectOnly: true,
+      expiresAt,
+    } satisfies PendingAuthorization, expiresAt);
+    setTxnCookie(res, txn);
+    res.status(httpStatus).type('html').send(renderReconnectPage({ status, action: '/oauth/reconnect', state: reconnectState }));
+  }
+
   // Step 1c — Cancel clicked (from the interstitial or the tenant picker). Drop
   // everything we were holding and land on a terminal page. Deliberately NOT a
   // redirect back to the client: a refusal must not bounce into a new authorize.
   async handleCancel(req: Request, res: Response): Promise<void> {
     const txn = parseCookie(req.headers.cookie, TXN_COOKIE);
     if (txn) await txnStore().drop(txn);
-    res.clearCookie(TXN_COOKIE, { path: '/oauth' });
+    res.clearCookie(TXN_COOKIE, { path: TXN_COOKIE_PATH, secure: true });
     res.status(200).type('html').send(renderCancelled());
   }
 
@@ -323,7 +413,7 @@ export class ConnectOAuthProvider implements OAuthServerProvider {
     // Single-use: the DELETE ... RETURNING consumes it atomically, so two
     // instances (or a double-fired callback) can never both claim it.
     const pend = txn ? ((await txnStore().take(txn, 'auth')) as PendingAuthorization | undefined) : undefined;
-    res.clearCookie(TXN_COOKIE, { path: '/oauth' });
+    res.clearCookie(TXN_COOKIE, { path: TXN_COOKIE_PATH, secure: true });
 
     if (!pend) {
       logCallbackFailure('held_authorize_request_not_found');
@@ -343,6 +433,19 @@ export class ConnectOAuthProvider implements OAuthServerProvider {
     // mcp-remote drops error_description and renders the refusal as the useless
     // "Error: No authorization code received", which is what sent us hunting for a
     // code bug when the real answer was a missing grant.
+    // ClaudeCode 2026-12-14 — a Reconnect sign-in that did not come back with a
+    // usable identity: recorded, then the ONE refusal page whatever went wrong.
+    if (pend.reconnect && (ssoError || !ssoCode)) {
+      logCallbackFailure(ssoError ? 'identity_refused_by_trust' : 'no_sso_code_returned');
+      recordReconnect({ registrationId: pend.registrationId, email: null, result: 'refused', reason: ssoError ? 'trust_refused' : 'no_sso_code', clientAddr: clientAddress(req), ua: userAgent(req), via: pend.reconnectOnly ? 'start' : 'authorize' });
+      res.status(RECONNECT_REFUSED_STATUS).type('html').send(renderReconnectRefused());
+      return;
+    }
+    // A start-page transaction that is not a Reconnect has no client to finish for.
+    if (pend.reconnectOnly && !pend.reconnect) {
+      res.status(400).type('html').send(renderMessage('Sign-in session expired', 'Open the sign-in link again.'));
+      return;
+    }
     if (ssoError) {
       logCallbackFailure('identity_refused_by_trust', ssoError);
       res.status(403).type('html').send(renderMessage(
@@ -367,7 +470,42 @@ export class ConnectOAuthProvider implements OAuthServerProvider {
       identity = await exchangeSsoCode(ssoCode);
     } catch (err) {
       logCallbackFailure('sso_code_exchange_failed', err instanceof Error ? err.message : 'unknown');
+      if (pend.reconnect) { // ClaudeCode 2026-12-14
+        recordReconnect({ registrationId: pend.registrationId, email: null, result: 'error', reason: 'sso_exchange_failed', clientAddr: clientAddress(req), ua: userAgent(req), via: pend.reconnectOnly ? 'start' : 'authorize' });
+        res.status(RECONNECT_REFUSED_STATUS).type('html').send(renderReconnectRefused());
+        return;
+      }
       res.redirect(302, errorRedirect(pend.redirectUri, 'access_denied', 'Sign-in verification failed', pend.state));
+      return;
+    }
+
+    // ClaudeCode 2026-12-14 — RECONNECT. Decide before anything else is resolved:
+    // the check needs only the verified address and the registration.
+    if (pend.reconnect && pend.registrationId) {
+      const outcome = await attemptReconnect(pend.registrationId, identity.email, {
+        clientAddr: clientAddress(req),
+        ua: userAgent(req),
+        via: pend.reconnectOnly ? 'start' : 'authorize',
+      });
+      if (outcome.result !== 'revived' && outcome.result !== 'already_active') {
+        res.status(RECONNECT_REFUSED_STATUS).type('html').send(renderReconnectRefused());
+        return;
+      }
+      if (pend.reconnectOnly) {
+        res.status(200).type('html').send(renderReconnected());
+        return;
+      }
+      // ClaudeCode 2026-12-14 (review item 1, phishing) — NO code straight from a
+      // revive. The Reconnect page was reached through a link anyone can send, and
+      // the client behind it may belong to whoever sent it. So the browser goes back
+      // to the SAME registered sign-in request, which now renders the normal page
+      // naming the destination, and the person confirms it with Continue as usual.
+      const back = safeAuthorizePath(pend.authorizePath, pend.registrationId);
+      if (!back) {
+        res.status(200).type('html').send(renderReconnected());
+        return;
+      }
+      res.redirect(303, back);
       return;
     }
 
@@ -770,6 +908,36 @@ async function mintForChosenTenant(email: string, chosenTenant: string) {
 
 function logCallbackFailure(reason: string, detail?: string): void {
   console.error(`[connect] trust-callback failed: ${reason}${detail ? ` — ${detail}` : ''}`);
+}
+
+// ClaudeCode 2026-12-14 — one place sets the transaction cookie (authorize page,
+// start-page Reconnect). Path=/ as the __Host- prefix requires.
+function setTxnCookie(res: Response, txn: string): void {
+  res.cookie(TXN_COOKIE, txn, {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'lax', // top-level GET hops send it; a cross-site POST does not
+    path: TXN_COOKIE_PATH, // __Host- requires Path=/ and no Domain
+    maxAge: PENDING_TTL_MS,
+  });
+}
+
+function userAgent(req: Request): string | undefined {
+  const ua = req.headers?.['user-agent'];
+  return typeof ua === 'string' ? ua : undefined;
+}
+
+/** Only ever a same-origin /authorize/r/<this registration> path — never a URL. */
+export function safeAuthorizePath(path: string | undefined, registrationId: string | undefined): string | undefined {
+  if (!path || !registrationId) return undefined;
+  if (!path.startsWith('/') || path.startsWith('//') || /[\\\r\n]/.test(path)) return undefined;
+  return registrationIdFromPath(path) === registrationId.toLowerCase() && path.startsWith('/authorize/r/') ? path : undefined;
+}
+
+function constantTimeEqual(a: string, b: string): boolean {
+  const x = Buffer.from(a);
+  const y = Buffer.from(b);
+  return x.length === y.length && x.length > 0 && crypto.timingSafeEqual(x, y);
 }
 
 // ---------------------------------------------------------------------------
